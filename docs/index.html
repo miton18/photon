@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photon — self-hosted photo &amp; video library</title>
+<meta name="description" content="Photon is a self-hosted photo and video library written in Rust: your originals on your filesystem or your S3 bucket, with semantic search, faces and OCR running on your own server.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+
+<meta property="og:type" content="website">
+<meta property="og:title" content="Photon — self-hosted photo &amp; video library">
+<meta property="og:description" content="Your photos, on your server. A Rust + Svelte photo library with local semantic search, faces and OCR. Source-available under the PSAL v1.0.">
+<meta property="og:image" content="https://miton18.github.io/photon/screenshot-timeline.jpg">
+<meta name="twitter:card" content="summary_large_image">
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&amp;family=Geist+Mono:wght@400;500;600&amp;family=Space+Grotesk:wght@500;600;700&amp;display=swap">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- ============ ICON SPRITE (lucide-style strokes, as used in ui/) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <g id="i-grid" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
+      <rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/>
+    </g>
+    <g id="i-search" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="11" cy="11" r="7"/><path d="M20 20l-4.3-4.3"/>
+    </g>
+    <g id="i-users" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M16 20v-1.5a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4V20"/><circle cx="9" cy="7" r="3.5"/>
+      <path d="M22 20v-1.5a4 4 0 0 0-3-3.87"/><path d="M16.5 4.13a4 4 0 0 1 0 7.75"/>
+    </g>
+    <g id="i-sliders" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/>
+    </g>
+    <g id="i-share" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/>
+      <path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/>
+    </g>
+    <g id="i-drive" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2.5" y="4" width="19" height="7" rx="2"/><rect x="2.5" y="13" width="19" height="7" rx="2"/>
+      <path d="M6 7.5h.01M6 16.5h.01"/>
+    </g>
+    <g id="i-warn" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10.3 3.9 2.6 17.2A2 2 0 0 0 4.3 20.2h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>
+      <path d="M12 9v4M12 17h.01"/>
+    </g>
+    <g id="i-github" fill="currentColor">
+      <path d="M12 1.5A10.5 10.5 0 0 0 1.5 12c0 4.64 3.01 8.57 7.18 9.96.53.1.72-.23.72-.5v-1.76c-2.92.64-3.54-1.4-3.54-1.4-.48-1.22-1.17-1.55-1.17-1.55-.95-.65.07-.64.07-.64 1.06.08 1.61 1.09 1.61 1.09.94 1.6 2.46 1.14 3.06.87.1-.68.37-1.14.67-1.4-2.33-.27-4.78-1.17-4.78-5.2 0-1.15.41-2.09 1.08-2.83-.11-.27-.47-1.34.1-2.79 0 0 .88-.28 2.88 1.08a9.97 9.97 0 0 1 5.24 0c2-1.36 2.87-1.08 2.87-1.08.58 1.45.22 2.52.11 2.79.68.74 1.08 1.68 1.08 2.83 0 4.04-2.45 4.93-4.8 5.19.38.33.72.97.72 1.95v2.89c0 .28.19.61.73.5A10.5 10.5 0 0 0 22.5 12A10.5 10.5 0 0 0 12 1.5Z"/>
+    </g>
+    <g id="i-download" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3v12"/><path d="M7.5 10.5 12 15l4.5-4.5"/><path d="M4 20h16"/>
+    </g>
+  </defs>
+</svg>
+
+<header class="topbar">
+  <div class="wrap">
+    <a class="brand" href="#top">
+      <!-- The product's own brand mark (`vintage`, ui/src/lib/logo.ts) -->
+      <svg class="mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
+        <defs><mask id="vg-mask">
+          <rect width="100" height="100" fill="#fff"/>
+          <circle cx="50" cy="53" r="22" fill="#000"/>
+          <circle cx="74" cy="30" r="5" fill="#000"/>
+        </mask></defs>
+        <g mask="url(#vg-mask)">
+          <path d="M34 16 L40 5 L60 5 L66 16 Z" fill="currentColor"/>
+          <rect x="8" y="14" width="84" height="72" rx="20" fill="currentColor"/>
+        </g>
+        <path d="M70 53 L60 70.32 L56.96 57.7 L57.55 49.32 Z" fill="currentColor" opacity="1"/>
+        <path d="M60 70.32 L40 70.32 L49.41 61.38 L56.96 57.7 Z" fill="currentColor" opacity="0.78"/>
+        <path d="M40 70.32 L30 53 L42.45 56.68 L49.41 61.38 Z" fill="currentColor" opacity="1"/>
+        <path d="M30 53 L40 35.68 L43.04 48.3 L42.45 56.68 Z" fill="currentColor" opacity="0.78"/>
+        <path d="M40 35.68 L60 35.68 L50.59 44.62 L43.04 48.3 Z" fill="currentColor" opacity="1"/>
+        <path d="M60 35.68 L70 53 L57.55 49.32 L50.59 44.62 Z" fill="currentColor" opacity="0.78"/>
+      </svg>
+      Photon
+    </a>
+    <nav class="topnav">
+      <a href="#features">Features</a>
+      <a href="#architecture" class="hide-sm">Architecture</a>
+      <a href="#install">Install</a>
+      <a href="#plugins">Plugins</a>
+      <a href="#status" class="hide-sm">Status</a>
+      <a href="https://github.com/miton18/photon">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- ============================ HERO ============================ -->
+  <section class="hero">
+    <div class="wrap">
+      <p class="eyebrow">Self-hosted photo &amp; video library</p>
+      <h1>Your photos, on your server.</h1>
+      <p class="lede">
+        Photon is a private home for a photo and video library that you host and
+        control. Originals live on your own filesystem or your own S3 bucket —
+        never inside a database, never on someone else's cloud. Semantic search,
+        face recognition and OCR run on a local sidecar on the same machine, and
+        every one of them is off until you switch it on.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="https://github.com/miton18/photon">
+          <svg aria-hidden="true" focusable="false"><use href="#i-github"/></svg>
+          View the source
+        </a>
+        <a class="btn btn-ghost" href="#install">
+          <svg aria-hidden="true" focusable="false"><use href="#i-download"/></svg>
+          Run it with Docker
+        </a>
+      </div>
+      <p class="meta-row">
+        <span>Rust · axum · tokio · sqlx</span>
+        <span>Svelte 5 · Vite · TypeScript</span>
+        <span>PostgreSQL + pgvector</span>
+        <span>ONNX via ort</span>
+        <span>PSAL v1.0 — source-available</span>
+      </p>
+    </div>
+  </section>
+
+  <!-- ========================= ALPHA + SHOT ========================= -->
+  <section>
+    <div class="wrap">
+      <p class="notice">
+        <svg aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>
+        <span><strong>Alpha software — don't run it in production.</strong>
+        The API, the database schema and the storage layout can still change
+        without notice or a migration path, and not every feature below is
+        finished (see <a href="#status">Status</a>). Keep your own backups:
+        Photon should not be the only home for photos you can't lose.</span>
+      </p>
+      <figure class="shot">
+        <img src="screenshot-timeline.jpg" width="924" height="540"
+             alt="The Photon timeline: a dense justified photo grid, with a left sidebar listing Timeline, Albums, People, Places and Explore, and an info panel on the right.">
+        <figcaption>The timeline — a dense justified grid, with the library sidebar and the info panel.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ========================== FEATURES ========================== -->
+  <section id="features">
+    <div class="wrap">
+      <p class="eyebrow">What it does</p>
+      <h2>A library, an editor, and search that understands photos</h2>
+      <p class="lede">Everything here exists in the repository today. Where a
+      feature is only partly wired up, it says so.</p>
+
+      <div class="grid grid-3">
+
+        <article class="card">
+          <div class="card-head">
+            <svg aria-hidden="true" focusable="false"><use href="#i-grid"/></svg>
+            <h3>Timeline and library</h3>
+          </div>
+          <p>A dense, justified photo grid with a lightbox and multi-select.
+          Beside it: Albums, People, Places and an Explore view that groups the
+          library by people, places, tags, year and media type. Then Favorites,
+          Vault, Shared, Groups, Archive and Trash — plus maintenance views for
+          duplicates, large files and untagged faces.</p>
+          <ul class="tags">
+            <li>Feed.svelte</li><li>Lightbox.svelte</li><li>Explore.svelte</li><li>Sidebar.svelte</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <svg aria-hidden="true" focusable="false"><use href="#i-search"/></svg>
+            <h3>Semantic search</h3>
+          </div>
+          <p>Open-vocabulary search over photo <em>content</em>: queries like
+          <code>yellow car</code> or <code>voiture jaune</code> are embedded with
+          CLIP (ViT-B-32, 512 dimensions) and ranked by cosine similarity against
+          the photos you can access. Embeddings are computed on your server and
+          stay there. Append <code>&amp;semantic=false</code> to fall back to
+          keyword search, and leave <code>PHOTON_ML_URL</code> unset to keep the
+          server from calling the sidecar at all.</p>
+          <ul class="tags">
+            <li>photon-ml</li><li>/embed/text</li><li>pgvector ivfflat</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <svg aria-hidden="true" focusable="false"><use href="#i-users"/></svg>
+            <h3>People, faces and OCR</h3>
+          </div>
+          <p>The same local sidecar detects faces, clusters them and lets you
+          name the clusters; boxes show up in the lightbox and the info panel, and
+          People becomes a browsable view. Text in photos is read with
+          <code>ocrs</code> (English and French out of the box). Models are
+          permissively licensed — YuNet for detection, AuraFace for recognition.
+          The pipeline compiles and is tested, but has not yet been verified
+          against the real model files.</p>
+          <ul class="tags">
+            <li>PeopleBrowse.svelte</li><li>PeopleStudio.svelte</li><li>faces.rs</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <svg aria-hidden="true" focusable="false"><use href="#i-sliders"/></svg>
+            <h3>Non-destructive editor</h3>
+          </div>
+          <p>Six modes — Info, Crop, Light, Color, Erase and Plugins. Originals
+          are never modified: metadata you change is stored as database overrides
+          that win over the immutable EXIF, and EXIF itself is parsed with
+          pure-Rust crates. Today the develop parameters (crop, orientation,
+          light, color) are a CSS preview and only plugin operations are baked
+          into a saved copy; the full server-side bake is the next approved piece
+          of work.</p>
+          <ul class="tags">
+            <li>Editor.svelte</li><li>kamadak-exif</li><li>image</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <svg aria-hidden="true" focusable="false"><use href="#i-share"/></svg>
+            <h3>Sharing, groups and the vault</h3>
+          </div>
+          <p>Albums are shared with individual users or with groups, and each
+          share carries a role: a <b>viewer</b> reads, a <b>contributor</b> adds
+          their own photos and keeps ownership of them. Search covers every photo
+          in an album you can reach. Shared albums have per-user timeline
+          visibility, public links can be switched on or off, and the Vault is a
+          per-user PIN-locked album kept out of the timeline and out of search.</p>
+          <ul class="tags">
+            <li>SharingModal.svelte</li><li>VaultModal.svelte</li><li>public_links</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <svg aria-hidden="true" focusable="false"><use href="#i-drive"/></svg>
+            <h3>Your storage, your rules</h3>
+          </div>
+          <p>Blobs sit on the filesystem by default, or in an S3 bucket you
+          configure from the UI — either as a <b>backup</b> target (an hourly job
+          copies new media; the filesystem stays the source of truth) or as the
+          <b>primary</b> object store. Uploading a JPG and its RAW together
+          collapses them into one photo with a downloadable companion, Trash has
+          a configurable retention (7 days by default), and Archive hides photos
+          without deleting them.</p>
+          <ul class="tags">
+            <li>StorageModal.svelte</li><li>Trash + Archive</li><li>JPG+RAW companions</li>
+          </ul>
+        </article>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================== ARCHITECTURE ======================== -->
+  <section id="architecture">
+    <div class="wrap">
+      <p class="eyebrow">How it is built</p>
+      <h2>One monorepo, six independent pieces</h2>
+      <p class="lede">Not a Cargo workspace: each Rust crate stands on its own
+      with path dependencies, so a plugin or the sidecar can be built alone.</p>
+
+      <dl class="deflist">
+        <div>
+          <dt>server/</dt>
+          <dd>Rust — axum, tokio and sqlx against PostgreSQL. It serves the REST
+          API and an <b>MCP endpoint</b> at <code>POST /mcp</code> (JSON-RPC 2.0)
+          that exposes the same surface as tools an agent can call, secured with
+          OIDC. All domain data lives in Postgres: <code>DATABASE_URL</code> is
+          required and the server refuses to start without it.</dd>
+        </div>
+        <div>
+          <dt>ui/</dt>
+          <dd>Svelte 5 + Vite + TypeScript. The design tokens in
+          <code>ui/src/styles/tokens/</code> — the "Slate" direction, cool slate
+          neutrals with an electric indigo accent — are what this page is
+          styled with.</dd>
+        </div>
+        <div>
+          <dt>photon-ml/</dt>
+          <dd>A small pure-Rust axum sidecar running ONNX models through
+          <code>ort</code>: CLIP for embeddings, <code>ocrs</code> for text, and
+          the face pack. Models load once at startup from a directory and are
+          swappable by file name through environment variables.
+          <code>GET /health</code> reports which capabilities actually loaded; a
+          missing model file returns 503 for that endpoint instead of taking the
+          service down.</dd>
+        </div>
+        <div>
+          <dt>photon-plugin-sdk/<br>photon-plugin-proto/<br>plugins/</dt>
+          <dd>The subprocess plugin system: standalone binaries launched beside
+          the server and driven over gRPC on a Unix socket, in the style of
+          HashiCorp's go-plugin. See <a href="#plugins">Plugins</a>.</dd>
+        </div>
+        <div>
+          <dt>companion/</dt>
+          <dd>A Rust desktop companion that watches a folder and backs up new
+          files to your server automatically.</dd>
+        </div>
+        <div>
+          <dt>mobileapp/</dt>
+          <dd>A Flutter client. The Dart sources are in the repository; platform
+          scaffolding is generated with <code>flutter create .</code> after
+          installing the SDK.</dd>
+        </div>
+      </dl>
+
+      <h3 style="margin-top:var(--space-20);margin-bottom:var(--space-8)">What the database holds</h3>
+      <p style="color:var(--text-muted);font-size:var(--text-md)">
+        Users and groups, photos with their EXIF and overrides, albums with their
+        shares and roles, people and faces, sessions, vaults, invites and reset
+        tokens, public links, OIDC states, timeline preferences, storage and SMTP
+        configuration, import batches, duplicate groups and job runs. CLIP
+        vectors are stored twice: as a portable <code>float8[]</code> column and
+        as a <code>vector(512)</code> column with an ivfflat index for the
+        production nearest-neighbour search.
+      </p>
+    </div>
+  </section>
+
+  <!-- ========================== INSTALL ========================== -->
+  <section id="install">
+    <div class="wrap">
+      <p class="eyebrow">Install</p>
+      <h2>The whole stack with one command</h2>
+      <p class="lede">The compose file wires Postgres (the pgvector image), the
+      server, the ML sidecar and the UI together, and bakes the example plugin
+      binaries into the server image.</p>
+
+      <pre><code><span class="c"># clone and bring everything up</span>
+git clone https://github.com/miton18/photon.git
+cd photon
+docker compose up --build
+
+<span class="c"># UI       → http://localhost:8080</span>
+<span class="c"># API      → http://localhost:3000   (GET /api/health)</span>
+<span class="c"># Postgres → localhost:5432          (photon/photon)</span></code></pre>
+
+      <p style="color:var(--text-muted);font-size:var(--text-md)">
+        The seeded demo accounts use the first name as the password —
+        <code>alice</code> is the admin. Note that the ML sidecar needs its ONNX
+        model files: <code>photon-ml/fetch-models.sh</code> downloads them, and
+        until they are in place the sidecar reports those capabilities as not
+        loaded and Photon behaves as if search were keyword-only.
+      </p>
+
+      <h3 style="margin:var(--space-20) 0 var(--space-8)">Or run the pieces yourself</h3>
+      <pre><code><span class="c"># server — Postgres is required</span>
+cd server
+DATABASE_URL=postgres://user:pass@localhost/photon cargo run   <span class="c"># :3000</span>
+
+<span class="c"># web UI — expects the server on :3000</span>
+cd ui
+pnpm install
+pnpm dev                                                       <span class="c"># :5173</span></code></pre>
+
+      <h3 style="margin:var(--space-20) 0 var(--space-8)">Configuration</h3>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>Variable</th><th>What it does</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>DATABASE_URL</code></td><td>PostgreSQL connection string. Required — the server will not start without a working one.</td></tr>
+            <tr><td><code>PHOTON_DATA_DIR</code></td><td>Where image and video blobs are written when the filesystem is the store.</td></tr>
+            <tr><td><code>PHOTON_ML_URL</code></td><td>The ML sidecar. Unset, the server never calls it: no embeddings, no faces, no OCR, no network.</td></tr>
+            <tr><td><code>PHOTON_PLUGINS_DIR</code></td><td>A directory of plugin binaries to launch at startup. Unset, plugins are off.</td></tr>
+            <tr><td><code>VITE_API_URL</code></td><td>The API base the web UI talks to, at build or dev time.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================== PLUGINS ========================== -->
+  <section id="plugins">
+    <div class="wrap">
+      <p class="eyebrow">Extending it</p>
+      <h2>Plugins are separate binaries, not forks</h2>
+      <p class="lede">A plugin implements one trait and calls
+      <code>serve(...)</code>. The SDK hides the handshake, the socket, the gRPC
+      server, logging and the API client — and a plugin that crashes degrades
+      that one call instead of taking the server with it.</p>
+
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>Type</th><th>Trait</th><th>What it adds</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Job</td><td><code>JobPlugin</code></td><td>Background jobs, run from the admin console or on a schedule, reporting named steps and progress.</td></tr>
+            <tr><td>Route</td><td><code>RoutePlugin</code></td><td>HTTP endpoints under <code>/api/plugins/{id}/…</code>, optionally with their own UI.</td></tr>
+            <tr><td>Editor</td><td><code>EditorPlugin</code></td><td>Photo-editing operations: bytes in, bytes out, exposed in the editor's Plugins tab.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <pre style="margin-top:var(--space-12)"><code><span class="c">// a job plugin, in full</span>
+use photon_plugin_sdk::*;
+
+struct Hello;
+
+#[async_trait]
+impl <span class="p">JobPlugin</span> for Hello {
+    fn jobs(&amp;self) -&gt; Vec&lt;JobDecl&gt; {
+        vec![JobDecl::new("hello_sweep", "Hello Sweep", "A demo job")]
+    }
+
+    async fn run(&amp;self, id: &amp;str, _trigger: &amp;str, report: &amp;Reporter) -&gt; JobOutcome {
+        tracing::info!(job = id, "starting");   <span class="c">// flows into the server's log</span>
+        report.steps(["Scan", "Process", "Finalize"]);
+        <span class="c">// … report.start(i) / report.percent(i, pct) / report.done(i)</span>
+        JobOutcome::success(0)
+    }
+}</code></pre>
+
+      <p style="color:var(--text-muted);font-size:var(--text-md)">
+        Logs flow back into the server's logger tagged with the plugin, and a
+        plugin can call the Photon API through <code>PhotonClient</code> with a
+        token the host injects. Four examples ship in the repository:
+        <code>example-hello-job</code>, <code>example-stats-route</code>,
+        <code>example-watermark-editor</code>, and <code>immich-import</code> — a
+        wizard that connects to a real Immich server, lists the photos Photon
+        doesn't have yet, maps Immich albums onto Photon albums and imports as
+        the user who asked for it.
+      </p>
+    </div>
+  </section>
+
+  <!-- =========================== STATUS =========================== -->
+  <section id="status">
+    <div class="wrap">
+      <p class="eyebrow">Status</p>
+      <h2>What isn't finished</h2>
+      <p class="lede">Straight from <code>ROADMAP.md</code>. Photon is alpha and
+      maintained by one author, so this list is the honest version of the feature
+      list above.</p>
+
+      <ul class="status">
+        <li><span class="flag flag-todo">Approved</span>
+          <span><b>Editor "full bake".</b> Crop, orientation, light and colour are
+          a CSS preview today; the server-side pipeline that applies geometry,
+          then tone, then plugin operations to the untouched original and stores
+          the result as the <code>edited</code> companion is designed but not
+          built.</span></li>
+        <li><span class="flag flag-todo">Approved</span>
+          <span><b>Plugin administration.</b> Plugin discovery happens only at
+          startup. Listing plugins with their health, capabilities and routes,
+          hot-reloading a dropped-in binary, and enabling or disabling one from
+          the admin console are still to do.</span></li>
+        <li><span class="flag flag-todo">Approved</span>
+          <span><b>Plugin token hardening.</b> The plugin service account is
+          admin-scoped and its old sessions accumulate across restarts; it should
+          be least-privilege and revoked on shutdown.</span></li>
+        <li><span class="flag flag-blocked">Blocked</span>
+          <span><b>Live face detection.</b> Detection, clustering, the People
+          view and the per-photo overlay are built and tested, and the models are
+          chosen, but nothing has been run against real model files and a real
+          face yet — blocked locally on disk space.</span></li>
+        <li><span class="flag flag-polish">Polish</span>
+          <span>Build the example plugin binaries in CI (their end-to-end tests
+          skip silently otherwise), add a per-plugin request body-size limit,
+          check that the MCP tool catalog covers the faces and editor-plugin
+          endpoints, and run a real <code>docker compose build</code> from end to
+          end.</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ====================== LICENSE / CONTRIB ====================== -->
+  <section id="license">
+    <div class="wrap">
+      <p class="eyebrow">License &amp; contributing</p>
+      <h2>Source-available, not open source</h2>
+      <div class="grid grid-2">
+        <article class="card">
+          <h3>Photon Source Available License v1.0</h3>
+          <p>Non-commercial use is free: you may use, study, modify, build
+          derivative works and redistribute Photon with attribution. Commercial
+          use — selling it, bundling it into a product or service, hosting it as
+          a managed service, or using it to support a commercial activity —
+          needs prior written permission from the author. Redistributions keep
+          the license and copyright and credit the original author. This is
+          deliberately <em>not</em> an OSI-approved license.</p>
+          <ul class="tags">
+            <li><a href="https://github.com/miton18/photon/blob/master/LICENSE.md">LICENSE.md</a></li>
+            <li><a href="https://github.com/miton18/photon/blob/master/NOTICE.md">NOTICE.md</a></li>
+          </ul>
+        </article>
+        <article class="card">
+          <h3>Contributing</h3>
+          <p>Photon has a single maintainer, so contribution is kept
+          lightweight. Bugs go to GitHub issues with steps to reproduce; feature
+          ideas go to Discussions, where they are weighed before any code is
+          written. Please don't open a pull request for a new feature without
+          discussing it first — it may not fit the direction. Small, obvious
+          fixes are always welcome.</p>
+          <ul class="tags">
+            <li><a href="https://github.com/miton18/photon/issues">Issues</a></li>
+            <li><a href="https://github.com/miton18/photon/discussions">Discussions</a></li>
+            <li><a href="https://github.com/miton18/photon/blob/master/CONTRIBUTING.md">CONTRIBUTING.md</a></li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Photon — built in France by <a href="https://github.com/miton18">miton18</a>.</span>
+    <span class="links">
+      <a href="https://github.com/miton18/photon">Repository</a>
+      <a href="https://github.com/miton18/photon/blob/master/server/docs/MCP.md">MCP API</a>
+      <a href="https://github.com/miton18/photon/blob/master/photon-plugin-sdk/README.md">Plugin SDK</a>
+      <a href="https://github.com/miton18/photon/blob/master/ROADMAP.md">Roadmap</a>
+    </span>
+  </div>
+</footer>
+
+</body>
+</html>
