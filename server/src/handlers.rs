@@ -5321,6 +5321,18 @@ mod tests {
         assert_eq!(ids(pool.load_faces().await.unwrap()), before);
     }
 
+    /// Text is read on the original: the 320px thumbnail makes it illegible.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn import_reads_text_on_the_original(pool: PgPool) {
+        let st = shared(pool).await;
+        connect_fake_ml(&st).await;
+        let (snap, batch_id, id) = pending_import(&st, None).await;
+        enrich_import(snap, batch_id, vec![id.clone()]).await;
+        let pool = st.read().await.persistence.clone().unwrap();
+        let photo = pool.get_photo(&id).await.unwrap().unwrap();
+        assert_eq!(photo.ocr_text.as_deref(), Some("640x480"));
+    }
+
     /// Two changes to the same library at once: neither may undo the other.
     #[sqlx::test(migrations = "./migrations")]
     async fn concurrent_face_changes_are_all_kept(pool: PgPool) {
