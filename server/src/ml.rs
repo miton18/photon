@@ -29,7 +29,7 @@ pub struct MlClient {
     /// (mutex on the model), so firing many concurrently under a big import just
     /// causes contention + dropped/timed-out requests → photos with no faces. One
     /// permit keeps detection sequential and reliable (slower, but no drops).
-    full_size_sem: std::sync::Arc<tokio::sync::Semaphore>,
+    faces_sem: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Serialize)]
@@ -90,14 +90,14 @@ impl MlClient {
         Some(Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             http,
-            full_size_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            faces_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         })
     }
 
     /// A client of a test's stand-in for the sidecar.
     #[cfg(test)]
     pub fn at(base_url: String) -> Self {
-        Self { base_url, http: reqwest::Client::new(), full_size_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(1)) }
+        Self { base_url, http: reqwest::Client::new(), faces_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(1)) }
     }
 
     /// Embed raw image bytes (the thumbnail) into the CLIP space. Returns an
@@ -133,7 +133,7 @@ impl MlClient {
     /// the same resilient, never-panics pattern as [`Self::embed_image`]. A
     /// `None` result means "leave the existing `ocr_text` untouched".
     pub async fn ocr(&self, bytes: Vec<u8>) -> Option<String> {
-        let _permit = self.full_size_sem.acquire().await.ok()?;
+        let _permit = self.faces_sem.acquire().await.ok()?;
         let url = format!("{}/ocr", self.base_url);
         let resp = self
             .http
@@ -241,7 +241,7 @@ impl MlClient {
     pub async fn faces(&self, bytes: Vec<u8>) -> Option<Vec<DetectedFace>> {
         // Serialize detection across the whole process (the sidecar can only do one
         // at a time anyway). The permit is released when `_permit` drops.
-        let _permit = self.full_size_sem.acquire().await.ok()?;
+        let _permit = self.faces_sem.acquire().await.ok()?;
         let url = format!("{}/faces", self.base_url);
         let resp = self
             .http
