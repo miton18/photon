@@ -3,6 +3,7 @@
   import Icon from '../icons/Icon.svelte';
   import { toast } from '../toast.svelte';
   import { api, type AdminStats, type Invite, type SmtpConfig, type User } from '../api';
+  import { placeholderAvatar } from '../placeholder';
 
   let {
     me,
@@ -167,7 +168,7 @@
       {#each users as u (u.id)}
         {@const uu = u as User & { is_admin?: boolean; disabled?: boolean }}
         <div class="pk-listrow">
-          <img src={u.avatar_url || 'https://i.pravatar.cc/64?img=12'} alt={u.name} />
+          <img src={u.avatar_url || placeholderAvatar(u.name)} alt={u.name} />
           <div class="pk-listrow-main">
             <div class="pk-listrow-name">{u.name}{#if uu.is_admin} · admin{/if}{#if uu.disabled} · disabled{/if}</div>
             <div class="pk-listrow-sub">{u.email}</div>

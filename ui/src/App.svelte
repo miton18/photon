@@ -23,7 +23,7 @@
   import Icon from './lib/icons/Icon.svelte';
   import { api, API, type Album, type Group, type Person, type TimelinePrefs, type User } from './lib/api';
   import { getToken, setToken, authedUrl } from './lib/session';
-  import type { Section, UIPhoto } from './lib/media';
+  import { displayThumb, type Section, type UIPhoto } from './lib/media';
   import { toast } from './lib/toast.svelte';
   import { enqueue, configureUploads } from './lib/upload.svelte';
   import { autofocus } from './lib/actions';
@@ -844,7 +844,7 @@
           <div class="pk-view-empty"><Icon name="images" size={26} /><span>No albums yet — create one.</span></div>
         {/if}
         {#each albums as a (a.id)}
-          {@const cover = a.cover_seed ?? photoIndex.get(a.photo_ids[0])?.seed ?? 100}
+          {@const cover = photoIndex.get(a.photo_ids[0])}
           <button
             class="pk-albumcard"
             class:pk-albumcard-drop={dropAlbum === a.id}
@@ -853,7 +853,7 @@
             ondragleave={() => { if (dropAlbum === a.id) dropAlbum = null; }}
             ondrop={(e) => onDropAlbum(e, a.id)}
           >
-            <img src={`https://picsum.photos/seed/ph${cover}/600/400`} alt={a.name} loading="lazy" />
+            <img src={displayThumb(cover ?? { seed: a.cover_seed ?? 100 })} alt={a.name} loading="lazy" />
             <div class="pk-albumcard-grad"></div>
             <div class="pk-albumcard-meta">
               <div class="pk-albumcard-name">{a.name}</div>

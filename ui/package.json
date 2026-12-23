@@ -20,6 +20,9 @@
     "vite": "^8.1.0"
   },
   "dependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/space-grotesk": "^5.3.1",
     "leaflet": "^1.9.4",
     "lucide": "^1.21.0"
   }

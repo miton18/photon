@@ -178,7 +178,7 @@
             type="text"
             autocomplete="username"
             bind:value={email}
-            placeholder="you@example.com or alice"
+            placeholder="you@example.com"
           />
         </div>
       </div>
