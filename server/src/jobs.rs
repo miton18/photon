@@ -44,6 +44,7 @@ fn shared(ctx: &WorkerContext) -> Shared {
 // truth). No job relies on a long-lived in-memory cache. Telemetry (`job_*`) is
 // per-instance runtime state, so it's recorded on the live `Shared`.
 
+use crate::db::PhotoPart;
 use crate::state::AppState;
 
 /// The set of jobs that can be triggered by name (cron, inline, or on-demand from
@@ -160,15 +161,12 @@ async fn body_purge(snap: &mut AppState) -> (&'static str, i64, String) {
     for id in &purged {
         snap.delete_photo_row(id).await;
     }
-    // `purge_expired_trash` also dropped purged ids from albums in memory — write
-    // those album rows back so the change is durable.
-    let album_ids: Vec<String> = snap.albums.keys().cloned().collect();
-    for aid in &album_ids {
-        snap.persist_album(aid).await;
-    }
     // Housekeeping: reap sessions past the absolute TTL (security hygiene; expired
     // tokens already fail to authenticate, this just bounds table growth).
     if let Some(p) = &snap.persistence {
+        if let Err(e) = p.remove_photos_from_albums(&purged).await {
+            tracing::warn!("removing purged photos from albums failed: {e}");
+        }
         let _ = p.cleanup_sessions().await;
     }
     ("success", purged.len() as i64, format!("purged {}", purged.len()))
@@ -188,7 +186,7 @@ async fn body_ai_analysis(snap: &mut AppState) -> (&'static str, i64, String) {
     let mut analyzed = 0i64;
     for id in &pending {
         if snap.analyze_photo(id) {
-            snap.persist_photo(id).await;
+            snap.persist_photo_part(id, PhotoPart::Analysis).await;
             analyzed += 1;
         }
     }
@@ -223,7 +221,7 @@ async fn body_rebuild_thumbnails(snap: &mut AppState) -> (&'static str, i64, Str
             if let Some(p) = snap.photos.get_mut(id) {
                 p.thumb_url = Some(format!("/api/photos/{id}/thumb"));
             }
-            snap.persist_photo(id).await;
+            snap.persist_photo_part(id, PhotoPart::Thumbnail).await;
             rebuilt += 1;
         }
     }
@@ -325,7 +323,7 @@ async fn body_reextract_metadata(snap: &mut AppState) -> (&'static str, i64, Str
         if let Some(p) = snap.photos.get_mut(id) {
             p.exif = exif;
         }
-        snap.persist_photo(id).await;
+        snap.persist_photo_part(id, PhotoPart::Exif).await;
         updated += 1;
     }
     ("success", updated, format!("re-extracted {updated} photo(s)"))
@@ -522,7 +520,56 @@ pub async fn start_worker(state: Shared, database_url: &str) -> Result<WorkerUti
 
 #[cfg(test)]
 mod tests {
-    use super::schedule_to_crontab;
+    use super::*;
+    use crate::db::Persistence;
+    use crate::models::MetadataOverride;
+
+    /// Every job works on a copy of the library read when it starts: a title or
+    /// an album change made while it runs must survive it.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn jobs_keep_changes_made_while_they_run(pool: sqlx::PgPool) {
+        let pool = Persistence::from_pool(pool);
+        let mut st = crate::state::seed();
+        let dir = std::env::temp_dir().join(format!("photon-jobs-{}", std::process::id()));
+        st.data_dir = dir.display().to_string();
+        st.persistence = Some(pool.clone());
+        let mut live: Vec<String> =
+            st.photos.values().filter(|p| p.deleted_at.is_none()).map(|p| p.id.clone()).collect();
+        live.sort();
+        let (id, expired) = (live[0].clone(), live[1].clone());
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(40, 30).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        st.store_original(&id, "png", png.get_ref());
+        st.photos.get_mut(&id).unwrap().analyzed = false;
+        // One expired photo, held by an album, for the purge.
+        st.photos.get_mut(&expired).unwrap().deleted_at = Some("2000-01-01T00:00:00Z".to_string());
+        let album_id = st.albums.keys().next().cloned().unwrap();
+        st.albums.get_mut(&album_id).unwrap().photo_ids = vec![id.clone(), expired];
+        st.persist_seed().await;
+
+        // `st` is now the job's copy. Behind its back, the user changes the rows.
+        let mut photo = pool.get_photo(&id).await.unwrap().unwrap();
+        photo.overrides = MetadataOverride { title: Some("Mine".into()), ..Default::default() };
+        pool.update_photo(&photo, PhotoPart::Overrides).await.unwrap();
+        let mut album = pool.get_album(&album_id).await.unwrap().unwrap();
+        album.name = "Renamed".to_string();
+        pool.upsert_album(&album).await.unwrap();
+
+        assert!(body_ai_analysis(&mut st).await.1 > 0);
+        assert_eq!(body_rebuild_thumbnails(&mut st).await.1, 1);
+        assert_eq!(body_reextract_metadata(&mut st).await.1, 1);
+        assert_eq!(body_purge(&mut st).await.1, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let photo = pool.get_photo(&id).await.unwrap().unwrap();
+        assert_eq!(photo.overrides.title.as_deref(), Some("Mine"));
+        assert!(photo.analyzed);
+        assert!(photo.thumb_url.is_some());
+        assert_eq!((photo.exif.width, photo.exif.height), (40, 30));
+        let album = pool.get_album(&album_id).await.unwrap().unwrap();
+        assert_eq!(album.name, "Renamed");
+        assert_eq!(album.photo_ids, [id]);
+    }
 
     #[test]
     fn schedule_to_crontab_maps_common_intervals() {

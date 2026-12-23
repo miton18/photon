@@ -10,6 +10,7 @@ use axum::{
 use tokio::sync::RwLock;
 
 use crate::auth::{AuthUser, DbOptionExt, DbResultExt};
+use crate::db::PhotoPart;
 
 use crate::models::{
     AcceptInvite, AddMember, AddPhotos, Album, ContributeBody, CreateAlbum, CreateGroup,
@@ -662,7 +663,7 @@ async fn enrich_import(mut snap: AppState, batch_id: String, created: Vec<String
             .ok()
             .flatten();
         snap.import_thumbnail_apply(&batch_id, &file_id, &photo_id, thumb);
-        snap.persist_photo(&photo_id).await;
+        snap.persist_photo_part(&photo_id, PhotoPart::Thumbnail).await;
         snap.persist_import_batch(&batch_id).await;
     }
 
@@ -683,7 +684,7 @@ async fn enrich_import(mut snap: AppState, batch_id: String, created: Vec<String
             crate::models::ImportStage::Done,
             crate::models::ImportStatus::Ok,
         );
-        snap.persist_photo(&photo_id).await;
+        snap.persist_photo_part(&photo_id, PhotoPart::Analysis).await;
         snap.persist_import_batch(&batch_id).await;
     }
 
@@ -858,6 +859,7 @@ pub async fn upload_file(
             if let Ok(b) = pool2.next_id_base().await {
                 snap.seed_id_counter(b);
             }
+            let known = snap.photos.len();
             let (id, needs_faces) = snap
                 .ingest_single_file(&owner, &filename, &ext, bytes, &crate::extract::ExifExtractor)
                 .await;
@@ -868,11 +870,15 @@ pub async fn upload_file(
                         if !a.photo_ids.contains(&id) {
                             a.photo_ids.push(id.clone());
                         }
-                        snap.persist_album(al).await;
+                        snap.persist_album_additions(al, std::slice::from_ref(&id)).await;
                     }
                 }
             }
-            snap.persist_photo(&id).await;
+            if snap.photos.len() > known {
+                snap.persist_photo(&id).await;
+            } else {
+                snap.persist_photo_files(&id).await;
+            }
             let feat = snap.storage.features.faces;
             let view = snap.photos.get(&id).map(|p| p.effective())?;
             Some((id, view, needs_faces, feat))
@@ -963,7 +969,7 @@ pub async fn analyze_photo(
         return Err(StatusCode::NOT_FOUND);
     }
     let view = st.photos.get(&id).map(|p| p.effective()).or_404()?;
-    st.persist_photo(&id).await;
+    st.persist_photo_part(&id, PhotoPart::Analysis).await;
     Ok(Json(view))
 }
 
@@ -1721,7 +1727,7 @@ pub async fn name_person(
         .map(|p| p.id.clone())
         .collect();
     for pid in photo_ids {
-        snap.persist_photo(&pid).await;
+        snap.persist_photo_part(&pid, PhotoPart::People).await;
     }
     Ok(StatusCode::OK)
 }
@@ -2274,19 +2280,6 @@ pub async fn run_backup_now(
         StatusCode::BAD_GATEWAY
     })?;
     let last_backup_at = st.storage.backup.last_backup_at.clone();
-    // Write-through: backup flips `backed_up` on photos + updates storage stats.
-    if count > 0 && st.is_persistent() {
-        st.persist_storage().await;
-        let ids: Vec<String> = st
-            .photos
-            .values()
-            .filter(|p| p.backed_up)
-            .map(|p| p.id.clone())
-            .collect();
-        for id in &ids {
-            st.persist_photo(id).await;
-        }
-    }
     Ok(Json(BackupRunResult {
         count,
         last_backup_at,
@@ -3182,7 +3175,7 @@ pub async fn apply_plugin_edit(
             .store_edited_version(photo, &out)
             .await
             .or_500()?;
-        pool.upsert_photo(&edited).await.or_500()?;
+        pool.save_edited_companion(&edited).await.or_500()?.or_404()?;
     }
 
     Ok(([(header::CONTENT_TYPE, out_ct)], out))
@@ -3238,8 +3231,8 @@ pub async fn rotate_photo(
     let net = body.degrees.rem_euclid(360);
     if net == 0 && !body.flip {
         let reverted = cfg.clear_edited_version(photo).await.or_500()?;
-        pool.upsert_photo(&reverted).await.or_500()?;
-        return Ok(Json(reverted.effective()));
+        let saved = pool.save_edited_companion(&reverted).await.or_500()?.or_404()?;
+        return Ok(Json(saved.effective()));
     }
 
     let (bytes, _ct) = cfg.load_original_blob(&photo).await.or_404()?;
@@ -3249,8 +3242,8 @@ pub async fn rotate_photo(
         .flatten()
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     let edited = cfg.store_edited_version(photo, &out).await.or_500()?;
-    pool.upsert_photo(&edited).await.or_500()?;
-    Ok(Json(edited.effective()))
+    let saved = pool.save_edited_companion(&edited).await.or_500()?.or_404()?;
+    Ok(Json(saved.effective()))
 }
 
 /// Body for [`adjust_photo`]: the tonal sliders from the editor's Light/Color
@@ -3386,8 +3379,8 @@ pub async fn adjust_photo(
     // No-op adjustments → drop any edit and revert to the original.
     if body.all_zero() {
         let reverted = cfg.clear_edited_version(photo).await.or_500()?;
-        pool.upsert_photo(&reverted).await.or_500()?;
-        return Ok(Json(reverted.effective()));
+        let saved = pool.save_edited_companion(&reverted).await.or_500()?.or_404()?;
+        return Ok(Json(saved.effective()));
     }
 
     let (bytes, _ct) = cfg.load_original_blob(&photo).await.or_404()?;
@@ -3397,8 +3390,8 @@ pub async fn adjust_photo(
         .flatten()
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     let edited = cfg.store_edited_version(photo, &out).await.or_500()?;
-    pool.upsert_photo(&edited).await.or_500()?;
-    Ok(Json(edited.effective()))
+    let saved = pool.save_edited_companion(&edited).await.or_500()?.or_404()?;
+    Ok(Json(saved.effective()))
 }
 
 /// Query string for [`inpaint_photo`].
@@ -3445,8 +3438,8 @@ pub async fn inpaint_photo(
 
     if q.save {
         let edited = cfg.store_edited_version(photo, &out).await.or_500()?;
-        pool.upsert_photo(&edited).await.or_500()?;
-        Ok(Json(edited.effective()).into_response())
+        let saved = pool.save_edited_companion(&edited).await.or_500()?.or_404()?;
+        Ok(Json(saved.effective()).into_response())
     } else {
         Ok(([(axum::http::header::CONTENT_TYPE, "image/png")], out).into_response())
     }
@@ -5131,6 +5124,179 @@ mod tests {
         let (tw, th) = decoded.dimensions();
         assert!(tw <= 1000 && th <= 800, "thumb larger than source");
         assert!(tw.max(th) <= 320, "long edge {} exceeds 320", tw.max(th));
+    }
+
+    /// A snapshot holding one freshly created photo, exactly as `upload_raw` hands
+    /// it to [`enrich_import`]. Lets a test act between the 202 and the background
+    /// stages without racing them. Returns `(snapshot, batch_id, photo_id)`.
+    async fn pending_import(st: &Shared, album_id: Option<&str>) -> (AppState, String, String) {
+        let mut snap = request_snapshot(st).await.expect("snapshot");
+        let base = snap.persistence.as_ref().unwrap().next_id_base().await.unwrap();
+        snap.seed_id_counter(base);
+        let (batch_id, file_id) = (snap.next_id("imp"), snap.next_id("file"));
+        snap.pending_bytes.insert(
+            (batch_id.clone(), file_id.clone()),
+            ("shot.png".to_string(), "png".to_string(), png_bytes(640, 480)),
+        );
+        snap.imports.insert(
+            batch_id.clone(),
+            ImportBatch {
+                id: batch_id.clone(),
+                owner_id: "usr_alice".to_string(),
+                album_id: album_id.map(str::to_string),
+                items: vec![ImportItem {
+                    file_id,
+                    filename: "shot.png".to_string(),
+                    stage: ImportStage::Upload,
+                    status: ImportStatus::Ok,
+                    photo_id: None,
+                    error: None,
+                }],
+                created_at: now_rfc3339(),
+            },
+        );
+        snap.import_phase_exif(&batch_id);
+        let id = snap.import_phase_create(&batch_id).remove(0);
+        snap.store_originals(std::slice::from_ref(&id)).await;
+        snap.persist_photo(&id).await;
+        (snap, batch_id, id)
+    }
+
+    /// The photo's thumbnail as served, decoded to `(width, height)`.
+    async fn thumb_size(st: &Shared, id: &str) -> (u32, u32) {
+        use axum::response::IntoResponse as _;
+        use image::GenericImageView as _;
+        let resp = get_thumb(State(st.clone()), Path(id.to_string())).await.expect("thumb");
+        image::load_from_memory(&body_bytes(resp.into_response()).await).expect("decode").dimensions()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn enrichment_keeps_changes_made_while_it_runs(pool: PgPool) {
+        let st = shared(pool).await;
+        let (snap, batch_id, id) = pending_import(&st, None).await;
+
+        // The user edits, archives, trashes and rotates before enrichment writes.
+        let ops: json_patch::Patch = serde_json::from_value(serde_json::json!([
+            { "op": "add", "path": "/taken_at", "value": "2020-01-02T03:04:05Z" },
+            { "op": "add", "path": "/favorite", "value": true },
+            { "op": "add", "path": "/rating", "value": 4 },
+            { "op": "add", "path": "/title", "value": "Sunset" }
+        ]))
+        .unwrap();
+        let _ = patch_photo_metadata(State(st.clone()), Path(id.clone()), Json(ops)).await.unwrap();
+        let _ = archive_photo(State(st.clone()), Path(id.clone())).await.unwrap();
+        let _ = trash_photo(State(st.clone()), Path(id.clone())).await.unwrap();
+        let _ = rotate_photo(
+            State(st.clone()),
+            Path(id.clone()),
+            Json(RotateBody { degrees: 90, flip: false }),
+        )
+        .await
+        .unwrap();
+
+        enrich_import(snap, batch_id, vec![id.clone()]).await;
+
+        let pool = st.read().await.persistence.clone().unwrap();
+        let p = pool.get_photo(&id).await.unwrap().expect("photo kept");
+        assert_eq!(p.overrides.taken_at.as_deref(), Some("2020-01-02T03:04:05Z"));
+        assert_eq!(p.overrides.favorite, Some(true));
+        assert_eq!(p.overrides.rating, Some(4));
+        assert_eq!(p.overrides.title.as_deref(), Some("Sunset"));
+        assert!(p.archived);
+        assert!(p.deleted_at.is_some());
+        assert!(p.companions.iter().any(|c| c.ext == crate::state::EDITED_EXT));
+        let (w, h) = thumb_size(&st, &id).await;
+        assert!(h > w, "the thumbnail must still show the rotation, got {w}x{h}");
+        // ...and enrichment's own results are stored.
+        assert!(p.analyzed);
+        assert!(!p.ai_tags.is_empty());
+        assert!(p.thumb_url.is_some());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn enrichment_does_not_resurrect_a_deleted_photo(pool: PgPool) {
+        let st = shared(pool).await;
+        let (snap, batch_id, id) = pending_import(&st, None).await;
+        permanent_delete_photo(State(st.clone()), Path(id.clone())).await.unwrap();
+        enrich_import(snap, batch_id, vec![id.clone()]).await;
+        let pool = st.read().await.persistence.clone().unwrap();
+        assert!(pool.get_photo(&id).await.unwrap().is_none());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn enrichment_keeps_album_changes_made_while_it_runs(pool: PgPool) {
+        let st = shared(pool).await;
+        let pool = st.read().await.persistence.clone().unwrap();
+        let mut album = Album {
+            id: "alb_t".to_string(),
+            name: "Trip".to_string(),
+            owner_id: "usr_alice".to_string(),
+            cover_seed: 1,
+            photo_ids: vec![],
+            shares: vec![],
+        };
+        pool.upsert_album(&album).await.unwrap();
+        let (snap, batch_id, id) = pending_import(&st, Some("alb_t")).await;
+        let (snap2, batch2, id2) = pending_import(&st, Some("alb_t")).await;
+
+        album.shares.push(crate::models::Share {
+            target: crate::models::ShareTarget::User("usr_bob".to_string()),
+            role: Default::default(),
+        });
+        pool.upsert_album(&album).await.unwrap();
+
+        enrich_import(snap, batch_id, vec![id.clone()]).await;
+        enrich_import(snap2, batch2, vec![id2.clone()]).await;
+        let got = pool.get_album("alb_t").await.unwrap().unwrap();
+        assert_eq!(got.photo_ids, vec![id, id2]);
+        assert_eq!(got.shares.len(), 1);
+    }
+
+    /// Every edit bakes over a photo row read earlier: it must only touch the
+    /// `edited` companion of the row as it stands when it saves.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn saving_an_edit_keeps_changes_made_while_it_renders(pool: PgPool) {
+        let st = shared(pool).await;
+        let id = upload_one_png(&st, "edit.png", 640, 480).await;
+        let (pool, cfg) = {
+            let g = st.read().await;
+            (g.persistence.clone().unwrap(), g.storage_ctx())
+        };
+        let stale = pool.get_photo(&id).await.unwrap().unwrap();
+
+        // Meanwhile: a favorite, and the RAW of the same shot arrives.
+        let ops: json_patch::Patch = serde_json::from_value(serde_json::json!([
+            { "op": "add", "path": "/favorite", "value": true }
+        ]))
+        .unwrap();
+        let _ = patch_photo_metadata(State(st.clone()), Path(id.clone()), Json(ops)).await.unwrap();
+        let _ = upload_file(
+            State(st.clone()),
+            Extension(crate::auth::AuthUser("usr_alice".to_string())),
+            Json(UploadFileBody {
+                owner_id: "usr_alice".to_string(),
+                album_id: None,
+                filename: "edit.arw".to_string(),
+                bytes: "AAAA".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let edited = cfg.store_edited_version(stale, &png_bytes(480, 640)).await.unwrap();
+        let saved = pool.save_edited_companion(&edited).await.unwrap().unwrap();
+        let exts = |p: &crate::models::Photo| {
+            let mut v: Vec<String> = p.companions.iter().map(|c| c.ext.clone()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(saved.overrides.favorite, Some(true));
+        assert_eq!(exts(&saved), ["arw", "edited"]);
+
+        // Reverting drops the edit only.
+        let reverted = cfg.clear_edited_version(edited).await.unwrap();
+        let saved = pool.save_edited_companion(&reverted).await.unwrap().unwrap();
+        assert_eq!(exts(&saved), ["arw"]);
     }
 
     #[sqlx::test(migrations = "./migrations")]

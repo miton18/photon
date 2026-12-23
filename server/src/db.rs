@@ -20,6 +20,7 @@ use crate::models::{
     Album, Face, Group, Invite, Person, Photo, ResetToken, SmtpConfig, StorageSettings,
     TimelinePrefs, User, Vault,
 };
+use crate::state::EDITED_EXT;
 
 /// Absolute session lifetime: a bearer token stops authenticating this long after
 /// it was minted (30 days), bounding the damage of a leaked token.
@@ -30,6 +31,31 @@ const SESSION_TTL_SECS: i64 = 60 * 60 * 24 * 30;
 #[derive(Clone)]
 pub struct Persistence {
     pool: PgPool,
+}
+
+/// The columns one kind of change owns, for [`Persistence::update_photo`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhotoPart {
+    /// `thumb_url`
+    Thumbnail,
+    /// `ocr_text`, `ai_tags`, `ai_people`, `analyzed`
+    Analysis,
+    /// `clip_embedding`
+    Embedding,
+    /// `ocr_text`
+    Ocr,
+    /// `ai_people`
+    People,
+    /// `exif`
+    Exif,
+    /// `backed_up`
+    BackedUp,
+    /// `overrides`
+    Overrides,
+    /// `archived`
+    Archived,
+    /// `deleted_at`
+    DeletedAt,
 }
 
 impl Persistence {
@@ -195,6 +221,8 @@ impl Persistence {
         Ok(())
     }
 
+    /// Write a WHOLE photo row. Only for creating a photo: on an existing one it
+    /// reverts every change made since `p` was read. Use [`Self::update_photo`].
     pub async fn upsert_photo(&self, p: &Photo) -> Result<(), sqlx::Error> {
         // CONTEXT RECOGNITION (CLIP): the embedding is stored as a portable
         // `float8[]` column (`clip_embedding`) that maps cleanly to/from
@@ -202,10 +230,6 @@ impl Persistence {
         // companion `vector(512)` column + ivfflat index (see migration 0003) is
         // the production ANN index; this `float8[]` is the source of truth the
         // server reads back. `f32 -> f64` widening is lossless.
-        let embedding: Option<Vec<f64>> = p
-            .clip_embedding
-            .as_ref()
-            .map(|v| v.iter().map(|&x| x as f64).collect());
         sqlx::query(
             "INSERT INTO photos (id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) \
@@ -230,10 +254,97 @@ impl Persistence {
         .bind(serde_json::to_value(&p.ai_tags).unwrap_or_default())
         .bind(serde_json::to_value(&p.ai_people).unwrap_or_default())
         .bind(p.analyzed)
-        .bind(embedding)
+        .bind(embedding_column(p))
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Write only the columns of `part`, so that a task holding a copy of the photo
+    /// read earlier cannot revert what the user changed since. A photo deleted in
+    /// the meantime stays deleted.
+    pub async fn update_photo(&self, p: &Photo, part: PhotoPart) -> Result<(), sqlx::Error> {
+        let json = |v: &Vec<String>| serde_json::to_value(v).unwrap_or_default();
+        let query = match part {
+            PhotoPart::Thumbnail => {
+                sqlx::query("UPDATE photos SET thumb_url = $2 WHERE id = $1").bind(&p.id).bind(&p.thumb_url)
+            }
+            PhotoPart::Analysis => sqlx::query(
+                "UPDATE photos SET ocr_text = $2, ai_tags = $3, ai_people = $4, analyzed = $5 WHERE id = $1",
+            )
+            .bind(&p.id)
+            .bind(&p.ocr_text)
+            .bind(json(&p.ai_tags))
+            .bind(json(&p.ai_people))
+            .bind(p.analyzed),
+            PhotoPart::Embedding => sqlx::query("UPDATE photos SET clip_embedding = $2 WHERE id = $1")
+                .bind(&p.id)
+                .bind(embedding_column(p)),
+            PhotoPart::Ocr => {
+                sqlx::query("UPDATE photos SET ocr_text = $2 WHERE id = $1").bind(&p.id).bind(&p.ocr_text)
+            }
+            PhotoPart::People => {
+                sqlx::query("UPDATE photos SET ai_people = $2 WHERE id = $1").bind(&p.id).bind(json(&p.ai_people))
+            }
+            PhotoPart::Exif => sqlx::query("UPDATE photos SET exif = $2 WHERE id = $1")
+                .bind(&p.id)
+                .bind(serde_json::to_value(&p.exif).unwrap_or_default()),
+            PhotoPart::BackedUp => {
+                sqlx::query("UPDATE photos SET backed_up = $2 WHERE id = $1").bind(&p.id).bind(p.backed_up)
+            }
+            PhotoPart::Overrides => sqlx::query("UPDATE photos SET overrides = $2 WHERE id = $1")
+                .bind(&p.id)
+                .bind(serde_json::to_value(&p.overrides).unwrap_or_default()),
+            PhotoPart::Archived => {
+                sqlx::query("UPDATE photos SET archived = $2 WHERE id = $1").bind(&p.id).bind(p.archived)
+            }
+            PhotoPart::DeletedAt => {
+                sqlx::query("UPDATE photos SET deleted_at = $2 WHERE id = $1").bind(&p.id).bind(&p.deleted_at)
+            }
+        };
+        query.execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Store the outcome of an edit: `p`'s `edited` companion, or its absence after
+    /// a revert. Returns the updated row, `None` if the photo no longer exists.
+    pub async fn save_edited_companion(&self, p: &Photo) -> Result<Option<Photo>, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let Some(mut photo) = lock_photo(&mut tx, &p.id).await? else { return Ok(None) };
+        photo.companions.retain(|c| c.ext != EDITED_EXT);
+        photo.companions.extend(p.companions.iter().filter(|c| c.ext == EDITED_EXT).cloned());
+        sqlx::query("UPDATE photos SET companions = $2 WHERE id = $1")
+            .bind(&p.id)
+            .bind(serde_json::to_value(&photo.companions).unwrap_or_default())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(photo))
+    }
+
+    /// Store what a file joining an EXISTING photo changes (a RAW attached to its
+    /// JPG, or a JPG taking over from its RAW): the file description and the
+    /// companions, except the `edited` one, which belongs to the editor.
+    pub async fn update_photo_files(&self, p: &Photo) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let Some(current) = lock_photo(&mut tx, &p.id).await? else { return Ok(()) };
+        let mut companions = p.companions.clone();
+        companions.retain(|c| c.ext != EDITED_EXT);
+        companions.extend(current.companions.into_iter().filter(|c| c.ext == EDITED_EXT));
+        sqlx::query(
+            "UPDATE photos SET filename = $2, kind = $3, exif = $4, size_mb = $5, thumb_url = $6, \
+               companions = $7 WHERE id = $1",
+        )
+        .bind(&p.id)
+        .bind(&p.filename)
+        .bind(&p.kind)
+        .bind(serde_json::to_value(&p.exif).unwrap_or_default())
+        .bind(p.size_mb)
+        .bind(&p.thumb_url)
+        .bind(serde_json::to_value(&companions).unwrap_or_default())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
     }
 
     pub async fn delete_photo(&self, id: &str) -> Result<(), sqlx::Error> {
@@ -257,6 +368,31 @@ impl Persistence {
         .bind(serde_json::to_value(&a.shares).unwrap_or_default())
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// Append the photos an album does not hold yet, leaving the rest of its row
+    /// alone. An album deleted in the meantime stays deleted.
+    pub async fn append_album_photos(&self, id: &str, photo_ids: &[String]) -> Result<(), sqlx::Error> {
+        for pid in photo_ids {
+            sqlx::query(
+                "UPDATE albums SET photo_ids = photo_ids || to_jsonb($2::text) \
+                 WHERE id = $1 AND NOT photo_ids ? $2",
+            )
+            .bind(id)
+            .bind(pid)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Take photos out of every album that holds them.
+    pub async fn remove_photos_from_albums(&self, photo_ids: &[String]) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE albums SET photo_ids = photo_ids - $1::text[] WHERE photo_ids ?| $1::text[]")
+            .bind(photo_ids)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -1300,6 +1436,25 @@ fn from_json<T: serde::de::DeserializeOwned + Default>(v: serde_json::Value) -> 
 /// reads below. A `&'static str` interpolated into a query string (no user
 /// input) carries no injection risk.
 const PHOTO_COLUMNS: &str = "id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding";
+
+/// `clip_embedding` as its `float8[]` column stores it (`f32 -> f64` is lossless).
+fn embedding_column(p: &Photo) -> Option<Vec<f64>> {
+    p.clip_embedding.as_ref().map(|v| v.iter().map(|&x| x as f64).collect())
+}
+
+/// Read a photo and lock its row until `tx` ends.
+async fn lock_photo(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    id: &str,
+) -> Result<Option<Photo>, sqlx::Error> {
+    let row = sqlx::query(AssertSqlSafe(format!(
+        "SELECT {PHOTO_COLUMNS} FROM photos WHERE id = $1 FOR UPDATE"
+    )))
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.as_ref().map(row_to_photo))
+}
 
 fn row_to_photo(r: &sqlx::postgres::PgRow) -> Photo {
     let seed: i64 = r.get("seed");
