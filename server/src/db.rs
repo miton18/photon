@@ -161,6 +161,10 @@ impl Persistence {
             .bind(keep_session)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM cast_sessions WHERE user_id = $1")
+            .bind(&u.id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -389,6 +393,63 @@ impl Persistence {
     pub async fn delete_session(&self, token: &str) -> Result<(), sqlx::Error> {
         sqlx::query("DELETE FROM sessions WHERE token = $1")
             .bind(token)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    // ---- Cast sessions (what a TV may fetch, and until when) ----
+
+    pub async fn insert_cast_session(
+        &self,
+        token: &str,
+        user_id: &str,
+        photo_ids: &[String],
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO cast_sessions (token, user_id, photo_ids, created_at) VALUES ($1,$2,$3,$4)",
+        )
+        .bind(token)
+        .bind(user_id)
+        .bind(serde_json::json!(photo_ids))
+        .bind(crate::state::now_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The user who cast `photo_id` with `token`, or `None` when the token is
+    /// unknown, older than `ttl_secs`, or does not cover that photo.
+    pub async fn cast_session_user(
+        &self,
+        token: &str,
+        photo_id: &str,
+        ttl_secs: i64,
+    ) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT user_id FROM cast_sessions \
+             WHERE token = $1 AND created_at > $2 AND photo_ids @> $3",
+        )
+        .bind(token)
+        .bind(crate::state::rfc3339_secs_ago(ttl_secs))
+        .bind(serde_json::json!([photo_id]))
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// End a cast session of `user_id` (idempotent).
+    pub async fn delete_cast_session(&self, token: &str, user_id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM cast_sessions WHERE token = $1 AND user_id = $2")
+            .bind(token)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn cleanup_cast_sessions(&self, ttl_secs: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM cast_sessions WHERE created_at < $1")
+            .bind(crate::state::rfc3339_secs_ago(ttl_secs))
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -1112,6 +1173,17 @@ impl Persistence {
             .fetch_optional(&self.pool)
             .await?;
         Ok(row.as_ref().map(row_to_photo))
+    }
+
+    /// The photos among `ids` that exist, in no particular order.
+    pub async fn get_photos(&self, ids: &[String]) -> Result<Vec<Photo>, sqlx::Error> {
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {PHOTO_COLUMNS} FROM photos WHERE id = ANY($1)"
+        )))
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(row_to_photo).collect())
     }
 
     /// Single album by id — Postgres-first read.

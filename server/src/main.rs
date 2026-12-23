@@ -1,6 +1,7 @@
 mod analyze;
 mod auth;
 mod bootstrap;
+mod cast;
 mod db;
 mod jobs;
 mod dlna;
@@ -36,9 +37,12 @@ use handlers::Shared;
 
 /// Tracing span for an HTTP request that records the method + PATH only (never the
 /// query string), so credentials passed as `?token=`/`?access_token=` are never
-/// logged. Generic over the body so it satisfies `tower_http`'s `MakeSpan`.
+/// logged. Cast URLs carry their token in the path (TVs handle a plain `….jpg`
+/// better than a query string), so it is masked here. Generic over the body so it
+/// satisfies `tower_http`'s `MakeSpan`.
 fn request_span<B>(req: &axum::http::Request<B>) -> tracing::Span {
-    tracing::info_span!("request", method = %req.method(), path = %req.uri().path())
+    let path = cast::mask_token(req.uri().path());
+    tracing::info_span!("request", method = %req.method(), path = %path)
 }
 
 #[derive(Serialize)]
@@ -365,6 +369,9 @@ async fn main() {
             "/api/public/albums/{token}/photos/{id}/render",
             get(handlers::public_album_render),
         )
+        // What a TV fetches while casting: no account, the short-lived token in
+        // the path unlocks only the photos being cast.
+        .route("/api/cast/media/{token}/{file}", get(cast::media))
         // OIDC web login (relying-party / authorization-code flow). PUBLIC: these
         // ESTABLISH a session, so they precede the auth middleware. All inert
         // (404/503) when OIDC is unconfigured.
@@ -570,6 +577,10 @@ async fn main() {
         // MediaRenderers, then cast a photo URL to one via AVTransport.
         .route("/api/cast/devices", get(handlers::cast_devices))
         .route("/api/cast/dlna", post(handlers::cast_dlna))
+        .route("/api/cast/dlna/stop", post(handlers::cast_dlna_stop))
+        // temporary image links for the TV (photo or whole album)
+        .route("/api/cast/sessions", post(cast::create_session))
+        .route("/api/cast/sessions/{token}", delete(cast::delete_session))
         // admin stats + authorization self-audit
         .route("/api/admin/stats", get(handlers::admin_stats))
         // trigger a background/maintenance job on demand (admin only)

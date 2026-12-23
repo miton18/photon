@@ -3997,6 +3997,26 @@ pub async fn cast_dlna(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// POST /api/cast/dlna/stop body.
+#[derive(serde::Deserialize)]
+pub struct CastDlnaStopBody {
+    pub device_id: String,
+}
+
+/// POST /api/cast/dlna/stop — clear the renderer's screen. Same errors as
+/// [`cast_dlna`].
+pub async fn cast_dlna_stop(
+    State(st): State<Shared>,
+    Json(body): Json<CastDlnaStopBody>,
+) -> Result<StatusCode, StatusCode> {
+    let device = st.read().await.dlna_devices.get(&body.device_id).cloned().or_404()?;
+    crate::dlna::stop(&device).await.map_err(|e| {
+        tracing::warn!("DLNA stop on {} failed: {e}", device.id);
+        StatusCode::BAD_GATEWAY
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // ---- OIDC web login (relying-party / authorization-code flow) ----
 
 /// TTL for a pending OIDC login `state`: the user has this long between hitting
@@ -5770,6 +5790,135 @@ mod tests {
         .await
         .expect("album created");
         album.0.id
+    }
+
+    // ---- Cast sessions: the temporary links a TV opens without an account ----
+
+    async fn cast(
+        st: &Shared,
+        user: &str,
+        album_id: Option<&str>,
+        photo_ids: Option<Vec<String>>,
+    ) -> Result<crate::cast::CastSession, StatusCode> {
+        crate::cast::create_session(
+            State(st.clone()),
+            Extension(crate::auth::AuthUser(user.to_string())),
+            Json(crate::cast::CreateCastSession { album_id: album_id.map(str::to_string), photo_ids }),
+        )
+        .await
+        .map(|(_, Json(s))| s)
+    }
+
+    async fn cast_media(st: &Shared, token: &str, photo_id: &str) -> Result<Vec<u8>, StatusCode> {
+        use axum::response::IntoResponse as _;
+        let resp = crate::cast::media(
+            State(st.clone()),
+            Path((token.to_string(), format!("{photo_id}.jpg"))),
+            Query(crate::cast::MediaQuery { w: Some(64), h: Some(64) }),
+        )
+        .await?
+        .into_response();
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/jpeg");
+        Ok(body_bytes(resp).await)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cast_album_serves_only_its_photos_until_stopped(pool: PgPool) {
+        let st = shared(pool).await;
+        let a = upload_one_png(&st, "a.png", 120, 90).await;
+        let b = upload_one_png(&st, "b.png", 90, 120).await;
+        let outsider = upload_one_png(&st, "c.png", 60, 40).await;
+        let video = inject_video(&st, "ph_castvid").await;
+        let album = make_album(&st, "Trip", vec![b.clone(), video, a.clone()]).await;
+
+        // Album order is kept; the video is left out.
+        let s = cast(&st, "usr_alice", Some(&album), None).await.expect("session");
+        let ids: Vec<&str> = s.items.iter().map(|i| i.photo_id.as_str()).collect();
+        assert_eq!(ids, [b.as_str(), a.as_str()]);
+        assert_eq!(s.items[1].url, format!("/api/cast/media/{}/{a}.jpg", s.token));
+
+        let img = image::load_from_memory(&cast_media(&st, &s.token, &a).await.unwrap()).unwrap();
+        assert_eq!((img.width(), img.height()), (64, 48));
+        // The token opens nothing else, and an unknown token opens nothing.
+        assert_eq!(cast_media(&st, &s.token, &outsider).await.err(), Some(StatusCode::NOT_FOUND));
+        assert_eq!(cast_media(&st, "nope", &a).await.err(), Some(StatusCode::NOT_FOUND));
+
+        // Someone else cannot end the session; its owner can.
+        for (user, still_open) in [("usr_bob", true), ("usr_alice", false)] {
+            crate::cast::delete_session(
+                State(st.clone()),
+                Extension(crate::auth::AuthUser(user.to_string())),
+                Path(s.token.clone()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(cast_media(&st, &s.token, &a).await.is_ok(), still_open);
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cast_links_expire(pool: PgPool) {
+        let st = shared(pool.clone()).await;
+        let a = upload_one_png(&st, "a.png", 40, 40).await;
+        let s = cast(&st, "usr_alice", None, Some(vec![a.clone()])).await.expect("session");
+        assert!(cast_media(&st, &s.token, &a).await.is_ok());
+        sqlx::query("UPDATE cast_sessions SET created_at = $1")
+            .bind(crate::state::rfc3339_secs_ago(crate::cast::CAST_TTL_SECS + 1))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(cast_media(&st, &s.token, &a).await.err(), Some(StatusCode::NOT_FOUND));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cast_follows_the_users_current_access(pool: PgPool) {
+        let st = shared(pool.clone()).await;
+        let a = upload_one_png(&st, "a.png", 40, 40).await;
+        let album = make_album(&st, "Trip", vec![a.clone()]).await;
+
+        // Carol has no access: neither the album nor the photo can be cast.
+        assert_eq!(cast(&st, "usr_carol", Some(&album), None).await.err(), Some(StatusCode::FORBIDDEN));
+        assert_eq!(
+            cast(&st, "usr_carol", None, Some(vec![a.clone()])).await.err(),
+            Some(StatusCode::NOT_FOUND)
+        );
+
+        // Shared with her, it can; unshared, the links already given stop working.
+        let set_shares = |shares: &'static str| {
+            sqlx::query("UPDATE albums SET shares = $1::jsonb WHERE id = $2").bind(shares).bind(album.clone())
+        };
+        let share = r#"[{"target":{"type":"user","id":"usr_carol"},"role":"viewer"}]"#;
+        set_shares(share).execute(&pool).await.unwrap();
+        let s = cast(&st, "usr_carol", Some(&album), None).await.expect("shared album");
+        assert!(cast_media(&st, &s.token, &a).await.is_ok());
+        set_shares("[]").execute(&pool).await.unwrap();
+        assert_eq!(cast_media(&st, &s.token, &a).await.err(), Some(StatusCode::NOT_FOUND));
+
+        // A vaulted photo never leaves the server, not even for its owner.
+        let s = cast(&st, "usr_alice", None, Some(vec![a.clone()])).await.expect("own photo");
+        sqlx::query(
+            "INSERT INTO vaults (user_id, pin_hash, salt, photo_ids) VALUES ('usr_alice','','',$1) \
+             ON CONFLICT (user_id) DO UPDATE SET photo_ids = $1",
+        )
+        .bind(serde_json::json!([a]))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(cast_media(&st, &s.token, &a).await.err(), Some(StatusCode::NOT_FOUND));
+        assert_eq!(
+            cast(&st, "usr_alice", None, Some(vec![a])).await.err(),
+            Some(StatusCode::NOT_FOUND)
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn cast_session_needs_exactly_one_source(pool: PgPool) {
+        let st = shared(pool).await;
+        assert_eq!(cast(&st, "usr_alice", None, None).await.err(), Some(StatusCode::BAD_REQUEST));
+        assert_eq!(
+            cast(&st, "usr_alice", Some("alb_1"), Some(vec![])).await.err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -125,7 +125,7 @@ fn xml_escape(s: &str) -> String {
 ///
 /// This is the `<CurrentURIMetaData>` payload most DLNA renderers expect: an
 /// `object.item.imageItem.photo` with a `<res>` element carrying the image URL
-/// and a generic image protocolInfo. The DIDL-Lite element itself is XML-escaped
+/// and a JPEG protocolInfo (what cast sessions serve). The DIDL-Lite element itself is XML-escaped
 /// before being embedded (as text) inside the SOAP action arguments.
 pub fn didl_lite_image(url: &str, title: &str) -> String {
     let url = xml_escape(url);
@@ -137,7 +137,7 @@ xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">\
 <item id=\"0\" parentID=\"-1\" restricted=\"1\">\
 <dc:title>{title}</dc:title>\
 <upnp:class>object.item.imageItem.photo</upnp:class>\
-<res protocolInfo=\"http-get:*:image/*:*\">{url}</res>\
+<res protocolInfo=\"http-get:*:image/jpeg:*\">{url}</res>\
 </item></DIDL-Lite>"
     )
 }
@@ -243,6 +243,23 @@ pub async fn cast(device: &DlnaDevice, url: &str, title: &str) -> Result<(), Dln
         .action(dev.url(), "Play", &play_args())
         .await
         .map_err(|e| DlnaError::Soap(format!("Play: {e}")))?;
+    Ok(())
+}
+
+/// Stop what `device` is displaying (AVTransport **Stop**).
+pub async fn stop(device: &DlnaDevice) -> Result<(), DlnaError> {
+    let uri: rupnp::http::Uri = device
+        .location
+        .parse()
+        .map_err(|e| DlnaError::DeviceUnreachable(format!("bad location URL: {e}")))?;
+    let dev = rupnp::Device::from_url(uri)
+        .await
+        .map_err(|e| DlnaError::DeviceUnreachable(e.to_string()))?;
+    let service = dev.find_service(&AV_TRANSPORT).ok_or(DlnaError::NoAvTransport)?;
+    service
+        .action(dev.url(), "Stop", "<InstanceID>0</InstanceID>")
+        .await
+        .map_err(|e| DlnaError::Soap(format!("Stop: {e}")))?;
     Ok(())
 }
 
