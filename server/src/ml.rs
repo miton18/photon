@@ -94,6 +94,12 @@ impl MlClient {
         })
     }
 
+    /// A client of a test's stand-in for the sidecar.
+    #[cfg(test)]
+    pub fn at(base_url: String) -> Self {
+        Self { base_url, http: reqwest::Client::new(), faces_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(1)) }
+    }
+
     /// Embed raw image bytes (the thumbnail) into the CLIP space. Returns an
     /// L2-normalized vector, or `None` on any failure (treated as "unavailable").
     pub async fn embed_image(&self, bytes: Vec<u8>) -> Option<Vec<f32>> {

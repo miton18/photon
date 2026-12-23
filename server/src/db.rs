@@ -13,6 +13,10 @@
 //! `jsonb`. Only the RUNTIME query API (`sqlx::query`, `bind`) is used — never the
 //! compile-time `query!` macros — so building/testing never needs a live database.
 
+use std::sync::Arc;
+
+use tokio::sync::{Mutex, OwnedMutexGuard};
+
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Row};
 
@@ -31,21 +35,32 @@ const SESSION_TTL_SECS: i64 = 60 * 60 * 24 * 30;
 #[derive(Clone)]
 pub struct Persistence {
     pool: PgPool,
+    /// Queues this process's [`Self::lock_faces`] callers, so that they hold at
+    /// most one connection while they wait.
+    faces_queue: Arc<Mutex<()>>,
 }
+
+/// Exclusive right to rewrite faces and people, across instances. Released on drop.
+pub struct FacesLock {
+    // Declared first to be dropped first: ends the transaction holding the lock.
+    _tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    _queue: OwnedMutexGuard<()>,
+}
+
+/// Key of the advisory lock behind [`FacesLock`]. Any fixed value will do.
+const FACES_LOCK_KEY: i64 = 0x7068_6f74_6f6e_6663;
 
 /// The columns one kind of change owns, for [`Persistence::update_photo`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhotoPart {
     /// `thumb_url`
     Thumbnail,
-    /// `ocr_text`, `ai_tags`, `ai_people`, `analyzed`
+    /// `ocr_text`, `ai_tags`, `analyzed`
     Analysis,
     /// `clip_embedding`
     Embedding,
     /// `ocr_text`
     Ocr,
-    /// `ai_people`
-    People,
     /// `exif`
     Exif,
     /// `backed_up`
@@ -68,14 +83,14 @@ impl Persistence {
             .connect(database_url)
             .await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self { pool, faces_queue: Default::default() })
     }
 
     /// Wrap an already-connected pool (used by the `#[sqlx::test]` harness, which
     /// hands each test an isolated, already-migrated database).
     #[cfg(test)]
     pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+        Self { pool, faces_queue: Default::default() }
     }
 
     /// Run `op` while holding a per-`(owner, base-name)` advisory lock, so two
@@ -100,6 +115,15 @@ impl Persistence {
         let out = op.await;
         let _ = sqlx::query("SELECT pg_advisory_unlock($1)").bind(key).execute(&mut *conn).await;
         out
+    }
+
+    /// Wait for the exclusive right to rewrite faces and people. Faces must be read
+    /// AFTER this returns, see [`crate::state::AppState::lock_faces`].
+    pub async fn lock_faces(&self) -> Result<FacesLock, sqlx::Error> {
+        let queue = self.faces_queue.clone().lock_owned().await;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(FACES_LOCK_KEY).execute(&mut *tx).await?;
+        Ok(FacesLock { _tx: tx, _queue: queue })
     }
 
     /// Whether the DB is empty (no users yet) — drives the seed-vs-load decision.
@@ -264,27 +288,22 @@ impl Persistence {
     /// read earlier cannot revert what the user changed since. A photo deleted in
     /// the meantime stays deleted.
     pub async fn update_photo(&self, p: &Photo, part: PhotoPart) -> Result<(), sqlx::Error> {
-        let json = |v: &Vec<String>| serde_json::to_value(v).unwrap_or_default();
         let query = match part {
             PhotoPart::Thumbnail => {
                 sqlx::query("UPDATE photos SET thumb_url = $2 WHERE id = $1").bind(&p.id).bind(&p.thumb_url)
             }
             PhotoPart::Analysis => sqlx::query(
-                "UPDATE photos SET ocr_text = $2, ai_tags = $3, ai_people = $4, analyzed = $5 WHERE id = $1",
+                "UPDATE photos SET ocr_text = $2, ai_tags = $3, analyzed = $4 WHERE id = $1",
             )
             .bind(&p.id)
             .bind(&p.ocr_text)
-            .bind(json(&p.ai_tags))
-            .bind(json(&p.ai_people))
+            .bind(serde_json::to_value(&p.ai_tags).unwrap_or_default())
             .bind(p.analyzed),
             PhotoPart::Embedding => sqlx::query("UPDATE photos SET clip_embedding = $2 WHERE id = $1")
                 .bind(&p.id)
                 .bind(embedding_column(p)),
             PhotoPart::Ocr => {
                 sqlx::query("UPDATE photos SET ocr_text = $2 WHERE id = $1").bind(&p.id).bind(&p.ocr_text)
-            }
-            PhotoPart::People => {
-                sqlx::query("UPDATE photos SET ai_people = $2 WHERE id = $1").bind(&p.id).bind(json(&p.ai_people))
             }
             PhotoPart::Exif => sqlx::query("UPDATE photos SET exif = $2 WHERE id = $1")
                 .bind(&p.id)
@@ -840,7 +859,9 @@ impl Persistence {
     /// Replace ALL of `owner`'s faces + people with the in-memory set: upsert the
     /// given rows, then delete any owner rows whose id is no longer present
     /// (clustering rebuilds person ids, so stale people must be pruned). Runs in a
-    /// transaction so a reader never sees a half-applied re-cluster. The face
+    /// transaction so a reader never sees a half-applied re-cluster. The names found
+    /// on each photo (`ai_people`, for search) follow in the same transaction.
+    /// The caller must hold [`Self::lock_faces`] since it read the faces. The face
     /// `embedding` is stored as a portable `float8[]` (lossless `f32 -> f64`), the
     /// same approach as CLIP embeddings — never exposed by any API.
     pub async fn replace_owner_faces(
@@ -906,6 +927,16 @@ impl Persistence {
         )
         .bind(owner)
         .bind(&keep_p)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE photos p SET ai_people = n.names FROM ( \
+               SELECT ph.id, COALESCE(jsonb_agg(DISTINCT pe.name) FILTER (WHERE pe.name IS NOT NULL), '[]') AS names \
+               FROM photos ph LEFT JOIN faces f ON f.photo_id = ph.id LEFT JOIN people pe ON pe.id = f.person_id \
+               WHERE ph.owner_id = $1 GROUP BY ph.id \
+             ) n WHERE p.id = n.id AND p.ai_people IS DISTINCT FROM n.names",
+        )
+        .bind(owner)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

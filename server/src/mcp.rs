@@ -865,14 +865,12 @@ pub fn tools() -> Vec<Tool> {
                 let person_id = arg_str(&a, "person_id")?;
                 let name = arg_str(&a, "name")?;
                 let mut st = st.write().await;
+                let _lock = st.lock_faces().await.map_err(|e| format!("database error: {e}"))?;
                 let owner = st.people.get(&person_id).map(|p| p.owner_id.clone())
                     .ok_or("person not found")?;
                 require_self_or_admin(&actor, &owner)?;
                 let owner = st.name_person(&person_id, &name).ok_or("person not found")?;
                 st.persist_faces(&owner).await;
-                let photo_ids: Vec<String> = st.photos.values()
-                    .filter(|p| p.owner_id == owner).map(|p| p.id.clone()).collect();
-                for pid in photo_ids { st.persist_photo_part(&pid, PhotoPart::People).await; }
                 Ok(json!({ "ok": true }))
             }),
         },
@@ -905,6 +903,7 @@ pub fn tools() -> Vec<Tool> {
                 let other = arg_str(&a, "other_person_id")?;
                 let relation = arg_str(&a, "relation")?;
                 let mut st = st.write().await;
+                let _lock = st.lock_faces().await.map_err(|e| format!("database error: {e}"))?;
                 if !st.people.contains_key(&person_id) || !st.people.contains_key(&other) {
                     return Err("person not found".into());
                 }
@@ -928,6 +927,7 @@ pub fn tools() -> Vec<Tool> {
                 let person_id = arg_str(&a, "person_id")?;
                 let other = arg_str(&a, "other_person_id")?;
                 let mut st = st.write().await;
+                let _lock = st.lock_faces().await.map_err(|e| format!("database error: {e}"))?;
                 let owner = st.people.get(&person_id).map(|p| p.owner_id.clone())
                     .ok_or("person not found")?;
                 require_self_or_admin(&actor, &owner)?;
