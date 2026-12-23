@@ -5,8 +5,8 @@ edition = "2021"
 
 [dependencies]
 photon-plugin-proto = { path = "../photon-plugin-proto" }
-tonic = "0.12"
-prost = "0.13"
+tonic = "0.14"
+prost = "0.14"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "io-util"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 async-trait = "0.1"
@@ -20,6 +20,6 @@ tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 # Photon API client (`PhotonClient`): plugins call BACK into Photon over HTTP
 # using the endpoint + token the host injects. rustls (no OpenSSL) + json, to
 # match the server's stack and stay offline-friendly.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -11,8 +11,10 @@ use std::sync::Mutex;
 use anyhow::{anyhow, Context, Result};
 use image::imageops::FilterType;
 use instant_clip_tokenizer::{Token, Tokenizer};
-use ort::session::{builder::GraphOptimizationLevel, Session};
+use ort::session::Session;
 use ort::value::Tensor;
+
+use crate::onnx::open_session;
 
 /// CLIP preprocessing constants (OpenAI/open_clip convention).
 const CLIP_SIZE: u32 = 224;
@@ -29,20 +31,6 @@ pub struct Clip {
     tokenizer: Tokenizer,
     /// Embedding dimension, inferred from the text encoder's first run.
     pub dim: usize,
-}
-
-fn open_session(path: &Path) -> Result<Session> {
-    Session::builder()?
-        .with_optimization_level(GraphOptimizationLevel::Level3)?
-        .with_intra_threads(num_threads())?
-        .commit_from_file(path)
-        .with_context(|| format!("loading ONNX model {}", path.display()))
-}
-
-fn num_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
 }
 
 impl Clip {

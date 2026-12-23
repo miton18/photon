@@ -14,7 +14,7 @@
 //! compile-time `query!` macros — so building/testing never needs a live database.
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 
 use crate::models::{
     Album, Face, Group, Invite, Person, Photo, ResetToken, SmtpConfig, StorageSettings,
@@ -962,7 +962,7 @@ impl Persistence {
     }
 
     pub async fn load_photos(&self) -> Result<Vec<Photo>, sqlx::Error> {
-        let rows = sqlx::query(&format!("SELECT {PHOTO_COLUMNS} FROM photos"))
+        let rows = sqlx::query(AssertSqlSafe(format!("SELECT {PHOTO_COLUMNS} FROM photos")))
             .fetch_all(&self.pool)
             .await?;
         Ok(rows.iter().map(row_to_photo).collect())
@@ -1077,9 +1077,9 @@ impl Persistence {
         archived: bool,
     ) -> Result<Option<Photo>, sqlx::Error> {
         let cols = "id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding";
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "UPDATE photos SET archived = $2 WHERE id = $1 RETURNING {cols}"
-        ))
+        )))
         .bind(id)
         .bind(archived)
         .fetch_optional(&self.pool)
@@ -1095,9 +1095,9 @@ impl Persistence {
         deleted_at: Option<String>,
     ) -> Result<Option<Photo>, sqlx::Error> {
         let cols = "id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding";
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "UPDATE photos SET deleted_at = $2 WHERE id = $1 RETURNING {cols}"
-        ))
+        )))
         .bind(id)
         .bind(deleted_at)
         .fetch_optional(&self.pool)
@@ -1107,7 +1107,7 @@ impl Persistence {
 
     /// Single photo by id — Postgres-first read (one statement = one transaction).
     pub async fn get_photo(&self, id: &str) -> Result<Option<Photo>, sqlx::Error> {
-        let row = sqlx::query(&format!("SELECT {PHOTO_COLUMNS} FROM photos WHERE id = $1"))
+        let row = sqlx::query(AssertSqlSafe(format!("SELECT {PHOTO_COLUMNS} FROM photos WHERE id = $1")))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;

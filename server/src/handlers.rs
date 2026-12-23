@@ -2927,10 +2927,13 @@ pub struct StatsSystem {
 }
 
 /// Sample host CPU + memory + uptime. CPU needs two refreshes spaced by at least
-/// `MINIMUM_CPU_UPDATE_INTERVAL`, so we sample, wait, and re-sample.
+/// `MINIMUM_CPU_UPDATE_INTERVAL`, so we sample, wait, and re-sample. All zeros on a
+/// platform `sysinfo` doesn't support (the gauges are informational only).
 async fn sample_system() -> StatsSystem {
     use sysinfo::System;
-    let mut sys = System::new();
+    let Ok(mut sys) = System::new() else {
+        return StatsSystem { cpu_percent: 0, mem_percent: 0, mem_used_mb: 0, mem_total_mb: 0, uptime_secs: 0, cpus: 0 };
+    };
     sys.refresh_cpu_usage();
     tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;
     sys.refresh_cpu_usage();
@@ -2944,7 +2947,7 @@ async fn sample_system() -> StatsSystem {
         mem_percent,
         mem_used_mb: used / (1024 * 1024),
         mem_total_mb: total / (1024 * 1024),
-        uptime_secs: System::uptime(),
+        uptime_secs: System::uptime().unwrap_or(0),
         cpus: sys.cpus().len(),
     }
 }
@@ -3776,24 +3779,23 @@ pub async fn logout(
 /// `otpauth://` URI.
 const TOTP_ISSUER: &str = "Photon";
 
-/// Build a configured RFC-6238 [`TOTP`] from a base32-encoded `secret` and the
+/// Build a configured RFC-6238 [`Totp`](totp_rs::Totp) from a base32-encoded `secret` and the
 /// user's `email` (the account label in the `otpauth://` URI / authenticator
 /// app). Standard parameters: SHA1, 6 digits, 30s step, ±1 step skew (so a code
 /// from the adjacent window still verifies, tolerating clock drift). Returns
 /// `None` when the secret is malformed or too short (RFC requires ≥128 bits).
-fn build_totp(secret_b32: &str, email: &str) -> Option<totp_rs::TOTP> {
-    use totp_rs::{Algorithm, Secret, TOTP};
-    let bytes = Secret::Encoded(secret_b32.to_string()).to_bytes().ok()?;
-    TOTP::new(
-        Algorithm::SHA1,
-        6,
-        1,
-        30,
-        bytes,
-        Some(TOTP_ISSUER.to_string()),
-        email.to_string(),
-    )
-    .ok()
+fn build_totp(secret_b32: &str, email: &str) -> Option<totp_rs::Totp> {
+    use totp_rs::{Algorithm, Builder, Secret};
+    Builder::new()
+        .with_algorithm(Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(1)
+        .with_step_duration(30)
+        .with_secret(Secret::try_from_base32(secret_b32).ok()?)
+        .with_issuer(Some(TOTP_ISSUER))
+        .with_account_name(email)
+        .build()
+        .ok()
 }
 
 /// Constant-time string equality (no early-out by length or content) for
@@ -3815,18 +3817,18 @@ fn ct_eq(a: &str, b: &str) -> bool {
 /// protection sound: the consumed step is persisted, and a replay of the same code
 /// resolves to the same step (`<= last`) and is rejected, while the next code maps
 /// to a higher step and still passes. (Fixes the F6 double-skew, finding N1.)
-fn totp_step_for(totp: &totp_rs::TOTP, code: &str) -> Option<u64> {
+fn totp_step_for(totp: &totp_rs::Totp, code: &str) -> Option<u64> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs();
-    let step = totp.step.max(1);
+    let step = totp.step().max(1);
     let cur = now / step;
-    let skew = totp.skew as u64;
+    let skew = totp.skew() as u64;
     // Iterate the whole window (constant work, no early return) and record a match.
     let mut found: Option<u64> = None;
     for s in cur.saturating_sub(skew)..=cur + skew {
-        let expected = totp.generate(s * step);
+        let expected = totp.generate(s * step).to_string();
         if ct_eq(&expected, code) {
             found = Some(s);
         }
@@ -3848,10 +3850,10 @@ pub async fn totp_setup(
     // Fresh 160-bit secret (RFC-4226 recommended length) from the OS CSPRNG,
     // base32-encoded for QR/manual entry into authenticator apps.
     let mut raw = [0u8; 20];
-    getrandom::getrandom(&mut raw).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let secret = totp_rs::Secret::Raw(raw.to_vec()).to_encoded().to_string();
+    getrandom::fill(&mut raw).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let secret = totp_rs::Secret::from(raw).to_base32();
     let totp = build_totp(&secret, &email).or_500()?;
-    let otpauth_uri = totp.get_url();
+    let otpauth_uri = totp.to_url().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(TotpSetupResponse { secret, otpauth_uri }))
 }
 
@@ -3868,9 +3870,7 @@ pub async fn totp_verify(
     let st: &mut AppState = &mut snap;
     let email = st.users.get(&id).map(|u| u.email.clone()).or_404()?;
     let totp = build_totp(&body.secret, &email).ok_or(StatusCode::UNAUTHORIZED)?;
-    // `check_current` only errors if the system clock is before the UNIX epoch.
-    let ok = totp.check_current(&body.code).unwrap_or(false);
-    if !ok {
+    if totp_step_for(&totp, &body.code).is_none() {
         return Err(StatusCode::UNAUTHORIZED);
     }
     if let Some(u) = st.users.get_mut(&id) {
@@ -4215,7 +4215,7 @@ mod tests {
     fn totp_step_for_resolves_the_codes_true_step_not_a_skewed_one() {
         // 160-bit base32 secret (RFC requires >= 128 bits).
         let totp = build_totp("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", "a@x").expect("totp");
-        let step = totp.step;
+        let step = totp.step();
         let cur = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -4224,11 +4224,11 @@ mod tests {
         // A code generated for the CURRENT step must resolve to exactly `cur`
         // (not `cur-1` — the bug N1 fixed: the persisted step must equal the real
         // step so a replay maps to `<= last` and is rejected).
-        let code_cur = totp.generate(cur * step);
+        let code_cur = totp.generate(cur * step).to_string();
         assert_eq!(totp_step_for(&totp, &code_cur), Some(cur));
         // A code from the previous step still verifies (drift tolerance) but maps to
         // its OWN true step, so it is strictly older and a replay is detectable.
-        let code_prev = totp.generate((cur - 1) * step);
+        let code_prev = totp.generate((cur - 1) * step).to_string();
         assert_eq!(totp_step_for(&totp, &code_prev), Some(cur - 1));
         // Garbage never verifies.
         assert!(totp_step_for(&totp, "abcdef").is_none());
@@ -4781,7 +4781,7 @@ mod tests {
 
         // 2b) verify with the CORRECT current code (generated from the secret) -> enrolled.
         let totp = build_totp(&secret, "alice@photon.app").expect("totp");
-        let code = totp.generate_current().expect("code");
+        let code = totp.generate_current().to_string();
         let ok = totp_verify(
             State(st.clone()),
             Path(uid.clone()),
@@ -4822,7 +4822,7 @@ mod tests {
         assert_eq!(body["error"], "totp_invalid");
 
         // 4c) login WITH a valid code -> 200 + token.
-        let code = totp.generate_current().expect("code");
+        let code = totp.generate_current().to_string();
         let (st_code, body) = do_login(
             &st,
             LoginBody {

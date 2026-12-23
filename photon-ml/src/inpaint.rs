@@ -21,10 +21,11 @@ use std::sync::Mutex;
 use anyhow::{Context, Result};
 use image::imageops::FilterType;
 use image::{GrayImage, Rgb, RgbImage};
-use ort::session::{builder::GraphOptimizationLevel, Session};
+use ort::session::Session;
 use ort::value::Tensor;
 
 use crate::clip::first_f32_output;
+use crate::onnx::open_session;
 
 /// Mask pixels strictly above this (0-255) are "fill me".
 const MASK_THRESH: u8 = 127;
@@ -37,18 +38,6 @@ pub struct Inpaint {
     session: Mutex<Session>,
     /// The square side the model expects (the region is resized to this).
     size: u32,
-}
-
-fn open_session(path: &Path) -> Result<Session> {
-    Session::builder()?
-        .with_optimization_level(GraphOptimizationLevel::Level3)?
-        .with_intra_threads(
-            std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1),
-        )?
-        .commit_from_file(path)
-        .with_context(|| format!("loading inpainting model {}", path.display()))
 }
 
 impl Inpaint {

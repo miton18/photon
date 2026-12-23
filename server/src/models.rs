@@ -1,4 +1,5 @@
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::phc::{PasswordHash, Salt};
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{Algorithm, Argon2, Params, Version};
 use serde::{Deserialize, Serialize};
 
@@ -71,8 +72,8 @@ pub fn verify_dummy_password(secret: &[u8], password: &str) {
         let pepper = "photon-dummy-pepper-for-constant-time-login-padding-0123456789ab";
         let salt = salt_from_pepper(pepper);
         argon2_with_secret(b"dummy-secret-key")
-            .hash_password(format!("{pepper}x").as_bytes(), &salt)
-            .map(|h| h.to_string())
+            .hash_password_with_salt(format!("{pepper}x").as_bytes(), &salt)
+            .map(|h: PasswordHash| h.to_string())
             .unwrap_or_default()
     });
     if let Ok(parsed) = PasswordHash::new(phc) {
@@ -83,15 +84,15 @@ pub fn verify_dummy_password(secret: &[u8], password: &str) {
     }
 }
 
-/// Derive the per-user argon2 [`SaltString`] from this user's `pepper`. The
+/// Derive the per-user argon2 [`Salt`] from this user's `pepper`. The
 /// pepper is a 64-char hex string; argon2 salts are base64-no-pad, so we take
 /// the prefix that fits the salt length bounds.
-fn salt_from_pepper(pepper: &str) -> SaltString {
-    // SaltString::encode_b64 enforces the length bounds; the pepper bytes are
+fn salt_from_pepper(pepper: &str) -> Salt {
+    // Salt::new enforces the length bounds; the pepper bytes are
     // random per user, so the derived salt is too.
     let bytes = pepper.as_bytes();
-    let take = bytes.len().min(argon2::password_hash::Salt::RECOMMENDED_LENGTH);
-    SaltString::encode_b64(&bytes[..take]).expect("valid salt from pepper")
+    let take = bytes.len().min(Salt::RECOMMENDED_LENGTH);
+    Salt::new(&bytes[..take]).expect("valid salt from pepper")
 }
 
 impl User {
@@ -104,15 +105,14 @@ impl User {
         let salt = salt_from_pepper(&pepper);
         let argon = argon2_with_secret(secret);
         let material = format!("{pepper}{password}");
-        let phc = argon
-            .hash_password(material.as_bytes(), &salt)
-            .expect("argon2id hashing")
-            .to_string();
-        self.password_hash = Some(phc);
+        let phc: PasswordHash = argon
+            .hash_password_with_salt(material.as_bytes(), &salt)
+            .expect("argon2id hashing");
+        self.password_hash = Some(phc.to_string());
         self.pepper = pepper;
         // Keep the legacy salt field populated (storage/back-compat); not used
         // for verification (the salt is embedded in the PHC string).
-        self.salt = salt.as_str().to_string();
+        self.salt = salt.to_salt_string().to_string();
     }
 
     /// Verify a candidate password by recomputing with the same server `secret`
@@ -218,11 +218,10 @@ impl Vault {
         let salt = salt_from_pepper(&self.salt);
         let argon = argon2_with_secret(secret);
         let material = format!("{}{}", self.salt, pin);
-        let phc = argon
-            .hash_password(material.as_bytes(), &salt)
-            .expect("argon2id hashing")
-            .to_string();
-        self.pin_hash = Some(phc);
+        let phc: PasswordHash = argon
+            .hash_password_with_salt(material.as_bytes(), &salt)
+            .expect("argon2id hashing");
+        self.pin_hash = Some(phc.to_string());
     }
 
     /// Verify a candidate PIN against this vault, recomputing with the same
@@ -1342,5 +1341,25 @@ mod tests {
             prefix: None,
         };
         assert_eq!(c.redacted().secret_access_key, "");
+    }
+
+    /// A PHC string written by an earlier release (argon2 0.5) must keep verifying,
+    /// and hashing the same inputs must keep producing it: a dependency bump that
+    /// changed either would lock every existing user out.
+    #[test]
+    fn password_hash_format_is_stable_across_releases() {
+        const SECRET: &[u8] = b"photon-test-secret";
+        const PEPPER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$MDEyMzQ1Njc4OWFiY2RlZg$nLPnF3PZveeo8tdLNtGcsat2Y1kgjR6FFmXqcZzRC+4";
+        let mut user: User = serde_json::from_value(serde_json::json!({
+            "id": "u", "name": "n", "email": "e", "avatar_url": "", "password_hash": PHC, "pepper": PEPPER,
+        }))
+        .unwrap();
+        assert!(user.verify_password(SECRET, "correct horse"));
+        assert!(!user.verify_password(SECRET, "wrong horse"));
+
+        user.set_password(SECRET, PEPPER.to_string(), "correct horse");
+        assert_eq!(user.password_hash.as_deref(), Some(PHC));
+        assert_eq!(user.salt, "MDEyMzQ1Njc4OWFiY2RlZg");
     }
 }

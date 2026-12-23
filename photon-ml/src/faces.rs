@@ -17,10 +17,11 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use image::imageops::FilterType;
-use ort::session::{builder::GraphOptimizationLevel, Session};
+use ort::session::Session;
 use ort::value::Tensor;
 
 use crate::clip::first_f32_output;
+use crate::onnx::open_session;
 
 /// SCRFD detector input size (square). 1280 (vs the usual 640) keeps faces in big
 /// photos large enough to detect — a 6000px photo resized to 640 shrinks small
@@ -47,18 +48,6 @@ pub struct Faces {
     embedder: Mutex<Session>,
     /// Face embedding dimension (512 for AuraFace), reported by `/health`.
     pub dim: usize,
-}
-
-fn open_session(path: &Path) -> Result<Session> {
-    Session::builder()?
-        .with_optimization_level(GraphOptimizationLevel::Level3)?
-        .with_intra_threads(
-            std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1),
-        )?
-        .commit_from_file(path)
-        .with_context(|| format!("loading ONNX model {}", path.display()))
 }
 
 /// A detected face in the (letterboxed) detector space.
