@@ -1684,6 +1684,7 @@ impl AppState {
                 // CONTEXT RECOGNITION (CLIP): filled later by the ML sidecar when
                 // PHOTON_ML_URL is set; stays None in offline mode.
                 clip_embedding: None,
+                upright: true,
                 full_url: None,
             };
             self.photos.insert(id.clone(), photo);
@@ -1815,6 +1816,7 @@ impl AppState {
             p.filename = filename.to_string();
             p.kind = photo_kind(ext).to_string();
             p.size_mb = bytes.len() as f64 / (1024.0 * 1024.0);
+            p.upright = true;
             p.exif = Exif {
                 camera: ex.camera,
                 lens: ex.lens,
@@ -2231,7 +2233,7 @@ impl AppState {
                 continue;
             }
             let bytes = match self.load_original(id).await {
-                Some((b, _ct)) => b,
+                Some((b, _ct)) => crate::transcode::turned_upright(&b).await.unwrap_or(b),
                 None => match self.thumbs.get(id) {
                     Some((b, _ct)) => b.clone(),
                     None => continue, // no bytes to OCR
@@ -2251,9 +2253,9 @@ impl AppState {
     /// bytes. Returns the faces found per scanned photo, boxes in ORIGINAL pixels,
     /// for [`Self::store_detected_faces`]. A photo that could not be scanned is left
     /// out; one without any face is returned empty. Does nothing when ML is disabled.
-    pub async fn detect_faces(&self, ids: &[String]) -> Vec<(String, Vec<crate::ml::DetectedFace>)> {
+    pub async fn detect_faces(&mut self, ids: &[String]) -> Vec<(String, Vec<crate::ml::DetectedFace>)> {
         let mut scanned = Vec::new();
-        let Some(client) = &self.ml else { return scanned };
+        let Some(client) = self.ml.clone() else { return scanned };
         for id in ids {
             let Some(photo) = self.photos.get(id) else { continue };
             // Skip RAW photos: the detector can't decode RAW (it would 400). A
@@ -2261,16 +2263,23 @@ impl AppState {
             if photo.kind == "raw" {
                 continue;
             }
-            let (ow, oh) = (photo.exif.width, photo.exif.height);
             // Small/distant faces are lost in the 320px thumbnail: it is only the
             // last resort.
             let bytes = match self.load_original(id).await {
-                Some((b, _ct)) => b,
+                Some((b, _ct)) => {
+                    // The boxes found below are those of the photo as displayed.
+                    if let Err(e) = self.turn_upright(id, &b).await {
+                        tracing::warn!("face detection skipped for {id}: {e}");
+                        continue;
+                    }
+                    crate::transcode::turned_upright(&b).await.unwrap_or(b)
+                }
                 None => match self.thumbs.get(id) {
                     Some((b, _ct)) => b.clone(),
                     None => continue, // no bytes to scan
                 },
             };
+            let Some((ow, oh)) = self.photos.get(id).map(|p| (p.exif.width, p.exif.height)) else { continue };
             // Dimensions of the bytes we actually scan (may be the thumbnail), to
             // map detector boxes back into ORIGINAL-pixel coordinates — which is
             // what the `/faces` endpoint reports as source_width/height, so the UI
@@ -2293,6 +2302,23 @@ impl AppState {
             }
         }
         scanned
+    }
+
+    /// Bring a photo imported before EXIF orientation was applied up to date with its
+    /// `original`: displayed size, and boxes of the faces already found. Safe to call
+    /// on any photo, any number of times. The original itself is never modified.
+    pub async fn turn_upright(&mut self, id: &str, original: &[u8]) -> Result<(), sqlx::Error> {
+        let Some(photo) = self.photos.get_mut(id).filter(|p| !p.upright) else { return Ok(()) };
+        let Some((width, height, orientation)) = crate::transcode::upright_header(original) else { return Ok(()) };
+        if matches!(orientation, image::metadata::Orientation::NoTransforms) {
+            return Ok(());
+        }
+        if let Some(p) = &self.persistence {
+            let _lock = p.lock_faces().await?;
+            p.turn_photo_upright(id, width, height, orientation).await?;
+        }
+        (photo.exif.width, photo.exif.height, photo.upright) = (width, height, true);
+        Ok(())
     }
 
     /// Store the result of [`Self::detect_faces`], then re-cluster and persist the
@@ -3260,6 +3286,7 @@ impl AppState {
                 ai_people: Vec::new(),
                 analyzed: false,
                 clip_embedding: None,
+                upright: true,
                 full_url: None,
             };
             self.photos.insert(id.clone(), photo);
@@ -4033,6 +4060,7 @@ pub fn seed_demo(secret: &[u8]) -> AppState {
                 ai_people,
                 analyzed,
                 clip_embedding: None,
+                upright: false,
                 full_url: None,
             },
         );
@@ -4229,6 +4257,7 @@ mod tests {
             ai_people: Vec::new(),
             analyzed: false,
             clip_embedding: None,
+            upright: true,
             full_url: None,
         }
     }

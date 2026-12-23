@@ -347,6 +347,11 @@ pub struct Photo {
     /// into any JSON view that happens to serialize a `Photo` directly.
     #[serde(default, skip_serializing)]
     pub clip_embedding: Option<Vec<f32>>,
+    /// Whether `exif.width`/`height` and the face boxes describe the photo as
+    /// displayed. `false` for one imported before EXIF orientation was applied, see
+    /// [`crate::state::AppState::turn_upright`]. Stored, never sent to clients.
+    #[serde(default, skip)]
+    pub upright: bool,
     /// URL of the stored ORIGINAL / screen-adapted render, e.g.
     /// "/api/photos/{id}/render". `Some` only when an original blob is stored for
     /// this photo (set by `AppState::store_original`); `None` otherwise (e.g. the

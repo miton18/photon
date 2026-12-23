@@ -38,12 +38,8 @@ pub fn extract(bytes: &[u8], _filename: &str) -> Exif {
     // Read ONLY the header to get dimensions — never a full pixel decode. A full
     // `load_from_memory` here would decode multi-megabyte photos (and this runs
     // once per import phase), which previously blocked the import worker's write
-    // lock for seconds. `into_dimensions()` parses just the header.
-    if let Some((w, h)) = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok())
-    {
+    // lock for seconds. The size is the one displayed, EXIF orientation applied.
+    if let Some((w, h, _)) = crate::transcode::upright_header(bytes) {
         out.width = w;
         out.height = h;
     }
