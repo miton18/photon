@@ -10,7 +10,7 @@ use crate::analyze::{Analyzer, HeuristicAnalyzer};
 use crate::extract::{ExifExtractor, MetadataExtractor};
 use crate::mailer::{Notification, SmtpNotification, StdoutNotification};
 use crate::models::{
-    Album, Companion, Exif, Group, Invite, MetadataOverride, Photo, PhotoView, ResetToken, Share,
+    Album, Companion, Exif, Group, Invite, MetadataOverride, Photo, PhotoView, ResetToken, SetPasswordBody, Share,
     ShareRole, ShareTarget, SmtpConfig, StorageMode, StorageSettings, TimelinePrefs, UploadedFile,
     User, Vault,
 };
@@ -57,10 +57,38 @@ pub struct Lockout {
     pub until: Option<String>,
 }
 
+/// Lockout counters shared between the live state and its request snapshots.
+pub type Lockouts = std::sync::Arc<std::sync::Mutex<HashMap<String, Lockout>>>;
+
+/// Why [`AppState::change_password`] refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PasswordChangeError {
+    UnknownUser,
+    /// Too many wrong guesses at the current password; retry later.
+    Locked,
+    /// No valid credential was supplied.
+    Unauthorized,
+    Storage,
+}
+
 /// Failed attempts before a temporary lockout kicks in.
 pub const RATE_MAX_FAILS: u32 = 5;
 /// Lockout duration in seconds once the threshold is hit.
 pub const RATE_LOCK_SECS: i64 = 60;
+
+impl Lockout {
+    fn is_locked(&self) -> bool {
+        self.until.as_deref().is_some_and(|until| now_rfc3339().as_str() < until)
+    }
+
+    fn fail(&mut self) {
+        self.fails += 1;
+        if self.fails >= RATE_MAX_FAILS {
+            self.until = Some(rfc3339_in(RATE_LOCK_SECS));
+            self.fails = 0;
+        }
+    }
+}
 
 /// Parse an RFC3339 string into seconds-since-epoch, if valid.
 fn rfc3339_to_unix(s: &str) -> Option<i64> {
@@ -284,7 +312,9 @@ pub struct AppState {
     /// Vault PINs use the SAME argon2id secret (per-vault salt).
     pub password_secret: Vec<u8>,
     /// Brute-force lockout counters keyed by e.g. "login:&lt;email&gt;" / "vault:&lt;user&gt;".
-    pub lockouts: HashMap<String, Lockout>,
+    /// Behind an `Arc` so per-request snapshots share the SAME counters: a failure
+    /// recorded on a throwaway snapshot (e.g. an MCP call) still counts.
+    pub lockouts: Lockouts,
     /// Root directory for the `LocalFsBackend` object store, honoring env
     /// `PHOTON_DATA_DIR` (defaults to `"data"` when unset).
     pub data_dir: String,
@@ -1155,28 +1185,91 @@ impl AppState {
 
     // ---- Brute-force lockout (login / vault PIN) ----
 
+    /// The counters; a poisoned lock is recovered (plain counters, no invariant).
+    fn lockouts(&self) -> std::sync::MutexGuard<'_, HashMap<String, Lockout>> {
+        self.lockouts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// True if `key` is currently locked out (too many recent failures).
     pub fn rate_locked(&self, key: &str) -> bool {
-        match self.lockouts.get(key).and_then(|l| l.until.as_deref()) {
-            Some(until) => now_rfc3339().as_str() < until,
-            None => false,
-        }
+        self.lockouts().get(key).is_some_and(Lockout::is_locked)
     }
 
     /// Record a failed attempt; locks the key for `RATE_LOCK_SECS` once the
     /// threshold is reached.
-    pub fn rate_fail(&mut self, key: &str) {
-        let l = self.lockouts.entry(key.to_string()).or_default();
-        l.fails += 1;
-        if l.fails >= RATE_MAX_FAILS {
-            l.until = Some(rfc3339_in(RATE_LOCK_SECS));
-            l.fails = 0;
+    pub fn rate_fail(&self, key: &str) {
+        self.lockouts().entry(key.to_string()).or_default().fail();
+    }
+
+    /// Atomically claim one attempt: `false` when `key` is locked, otherwise the
+    /// attempt is counted as a failure UP FRONT and the caller must
+    /// [`Self::rate_reset`] on success. Counting before the (slow) verification
+    /// stops a burst of parallel guesses from all passing the lock check.
+    pub fn rate_attempt(&self, key: &str) -> bool {
+        let mut lockouts = self.lockouts();
+        let l = lockouts.entry(key.to_string()).or_default();
+        if l.is_locked() {
+            return false;
         }
+        l.fail();
+        true
     }
 
     /// Clear the counter after a successful attempt.
-    pub fn rate_reset(&mut self, key: &str) {
-        self.lockouts.remove(key);
+    pub fn rate_reset(&self, key: &str) {
+        self.lockouts().remove(key);
+    }
+
+    /// Change `id`'s password, authorized by a valid reset token or, failing that,
+    /// the current password. Guesses at the current password are rate-limited like
+    /// logins. On success every other session of the user is revoked, so a stolen
+    /// token dies with the old password; `session` (the caller's own) survives,
+    /// unless the change came from a reset token.
+    pub async fn change_password(
+        &mut self,
+        id: &str,
+        body: &SetPasswordBody,
+        session: Option<&str>,
+    ) -> Result<(), PasswordChangeError> {
+        let mut user = self.users.get(id).cloned().ok_or(PasswordChangeError::UnknownUser)?;
+        let secret = self.password_secret.clone();
+        // Valid only if unused, bound to this user, AND not expired.
+        let reset_token = body.reset_token.as_deref().filter(|t| {
+            self.reset_tokens.get(*t).is_some_and(|rt| {
+                !rt.used
+                    && rt.user_id == id
+                    && !crate::handlers::is_expired(&rt.created_at, crate::handlers::RESET_TTL_SECS)
+            })
+        });
+        if reset_token.is_none() {
+            let current = body
+                .current_password
+                .as_deref()
+                .filter(|_| user.password_hash.is_some())
+                .ok_or(PasswordChangeError::Unauthorized)?;
+            let key = format!("password:{id}");
+            if !self.rate_attempt(&key) {
+                return Err(PasswordChangeError::Locked);
+            }
+            if !user.verify_password(&secret, current) {
+                return Err(PasswordChangeError::Unauthorized);
+            }
+            self.rate_reset(&key);
+        }
+
+        user.set_password(&secret, self.new_pepper(), &body.new_password);
+        let keep = session.filter(|_| reset_token.is_none());
+        if let Some(p) = &self.persistence {
+            let stored = p.change_password(&user, reset_token, keep).await.map_err(|e| {
+                tracing::error!("change_password({id}) failed: {e}");
+                PasswordChangeError::Storage
+            })?;
+            if !stored {
+                return Err(PasswordChangeError::Unauthorized); // token used meanwhile
+            }
+        }
+        self.users.insert(id.to_string(), user);
+        Ok(())
     }
 
     // ---- Background job state (Feature 3) ----
@@ -3956,7 +4049,7 @@ pub fn seed() -> AppState {
         persistence: None,
         sessions: HashMap::new(),
         worker_utils: None,
-        lockouts: HashMap::new(),
+        lockouts: Lockouts::default(),
         ml: None,
         plugins: None,
         webauthn: None,
@@ -4181,7 +4274,7 @@ mod tests {
             persistence: None,
             sessions: HashMap::new(),
             worker_utils: None,
-            lockouts: HashMap::new(),
+            lockouts: Lockouts::default(),
             ml: None,
             plugins: None,
             webauthn: None,
@@ -4294,7 +4387,7 @@ mod tests {
             persistence: None,
             sessions: HashMap::new(),
             worker_utils: None,
-            lockouts: HashMap::new(),
+            lockouts: Lockouts::default(),
             ml: None,
             plugins: None,
             webauthn: None,
@@ -4622,7 +4715,7 @@ mod tests {
 
     #[test]
     fn rate_lockout_after_repeated_failures() {
-        let mut st = test_state();
+        let st = test_state();
         let key = "vault:usr_x";
         assert!(!st.rate_locked(key));
         for _ in 0..super::RATE_MAX_FAILS {

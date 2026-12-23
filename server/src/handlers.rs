@@ -22,7 +22,7 @@ use crate::models::{
     UpdateSmtp, UpdateStorage,
     User, VaultContents, VaultCount, VaultPhotosBody, VaultStatus, REDACTED_SECRET,
 };
-use crate::state::{AccessViolation, AppState, JobStats, now_rfc3339};
+use crate::state::{AccessViolation, AppState, JobStats, PasswordChangeError, now_rfc3339};
 use crate::transcode::{DeviceProfile, MediaFormat, RealTranscoder, TranscodePlan, Transcoder, negotiate};
 
 pub type Shared = Arc<RwLock<AppState>>;
@@ -46,6 +46,7 @@ pub async fn request_snapshot(shared: &Shared) -> Option<AppState> {
         snap.smtp = st.smtp.clone();
         snap.data_dir = ctx.data_dir;
         snap.ml = st.ml.clone();
+        snap.lockouts = st.lockouts.clone();
     }
     snap.load_from_db().await.ok()?;
     Some(snap)
@@ -360,66 +361,24 @@ pub async fn remove_partner(
 /// POST /api/users/{id}/password — the USER sets their OWN password. Requires
 /// EITHER a correct `current_password` (when one is already set) OR a valid
 /// unused `reset_token` for this user. An admin can NEVER set it directly.
+/// Wrong current passwords are rate-limited (429); success revokes the user's
+/// other sessions.
 /// 403 if neither credential validates. Returns `{ ok: true }`.
 pub async fn set_user_password(
     State(st): State<Shared>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<SetPasswordBody>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let mut snap = request_snapshot(&st).await.or_500()?;
-    let st: &mut AppState = &mut snap;
-    if !st.users.contains_key(&id) {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let has_password = st
-        .users
-        .get(&id)
-        .map(|u| u.password_hash.is_some())
-        .unwrap_or(false);
-
-    // Authorize via reset token first, else via current password.
-    let mut authorized = false;
-    let mut consume_token: Option<String> = None;
-    if let Some(tok) = &body.reset_token {
-        if let Some(rt) = st.reset_tokens.get(tok) {
-            // Valid only if unused, bound to this user, AND not expired.
-            if !rt.used && rt.user_id == id && !is_expired(&rt.created_at, RESET_TTL_SECS) {
-                authorized = true;
-                consume_token = Some(tok.clone());
-            }
-        }
-    }
-    let secret = st.password_secret().to_vec();
-    if !authorized {
-        match &body.current_password {
-            // A correct current password authorizes the change.
-            Some(cur) if has_password => {
-                authorized = st
-                    .users
-                    .get(&id)
-                    .map(|u| u.verify_password(&secret, cur))
-                    .unwrap_or(false);
-            }
-            _ => {}
-        }
-    }
-    if !authorized {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
-    let pepper = st.new_pepper();
-    if let Some(u) = st.users.get_mut(&id) {
-        u.set_password(&secret, pepper, &body.new_password);
-    }
-    if let Some(tok) = consume_token {
-        if let Some(rt) = st.reset_tokens.get_mut(&tok) {
-            rt.used = true;
-        }
-    }
-    st.persist_user(&id).await;
-    if let Some(tok) = body.reset_token.as_ref() {
-        st.persist_reset_token(tok).await;
-    }
+    snap.change_password(&id, &body, bearer_token(&headers).as_deref())
+        .await
+        .map_err(|e| match e {
+            PasswordChangeError::UnknownUser => StatusCode::NOT_FOUND,
+            PasswordChangeError::Locked => StatusCode::TOO_MANY_REQUESTS,
+            PasswordChangeError::Unauthorized => StatusCode::FORBIDDEN,
+            PasswordChangeError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
+        })?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -2019,7 +1978,7 @@ pub async fn unlock_vault(
     // Brute-force lockout state is still per-instance (kept on the shared map).
     let key = format!("vault:{id}");
     {
-        let mut g = st.write().await;
+        let g = st.read().await;
         if g.rate_locked(&key) {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
@@ -4597,6 +4556,7 @@ mod tests {
         let err = set_user_password(
             State(st.clone()),
             Path(uid.clone()),
+            HeaderMap::new(),
             Json(SetPasswordBody {
                 current_password: None,
                 new_password: "secret1".to_string(),
@@ -5052,6 +5012,7 @@ mod tests {
         let err = set_user_password(
             State(st.clone()),
             Path(uid.clone()),
+            HeaderMap::new(),
             Json(SetPasswordBody {
                 current_password: None,
                 new_password: "secret1".to_string(),
@@ -5066,6 +5027,7 @@ mod tests {
         let _ = set_user_password(
             State(st.clone()),
             Path(uid.clone()),
+            HeaderMap::new(),
             Json(SetPasswordBody {
                 current_password: None,
                 new_password: "secret1".to_string(),
@@ -5087,6 +5049,7 @@ mod tests {
         let err = set_user_password(
             State(st.clone()),
             Path(uid.clone()),
+            HeaderMap::new(),
             Json(SetPasswordBody {
                 current_password: None,
                 new_password: "secret2".to_string(),
@@ -6100,6 +6063,84 @@ mod pg_tests {
             format!("Bearer {token}").parse().unwrap(),
         );
         h
+    }
+
+    fn password_body(current: &str, new: &str) -> Json<SetPasswordBody> {
+        Json(SetPasswordBody {
+            current_password: Some(current.to_string()),
+            new_password: new.to_string(),
+            reset_token: None,
+        })
+    }
+
+    async fn session(st: &Shared, uid: &str) -> String {
+        let tok = st.write().await.create_session(uid);
+        st.read().await.persist_session(&tok).await;
+        tok
+    }
+
+    /// Guessing the current password through the PUBLIC endpoint locks out like the
+    /// login does, even though every request works on its own snapshot.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn password_change_guesses_are_rate_limited(pool: PgPool) {
+        let st = instance(pool, true).await;
+        let change = |current: &'static str| {
+            set_user_password(
+                State(st.clone()),
+                Path("usr_dave".to_string()),
+                HeaderMap::new(),
+                password_body(current, "new-pass"),
+            )
+        };
+        // A success in between clears the counter.
+        for _ in 0..crate::state::RATE_MAX_FAILS - 1 {
+            assert_eq!(change("nope").await.unwrap_err(), StatusCode::FORBIDDEN);
+        }
+        let _ = change("dave").await.unwrap();
+        for _ in 0..crate::state::RATE_MAX_FAILS {
+            assert_eq!(change("nope").await.unwrap_err(), StatusCode::FORBIDDEN);
+        }
+        // Locked: even the right password is refused for now.
+        assert_eq!(change("new-pass").await.unwrap_err(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    /// A password change revokes the user's other sessions, and only theirs.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn password_change_revokes_other_sessions(pool: PgPool) {
+        let st = instance(pool.clone(), true).await;
+        let p = Persistence::from_pool(pool);
+        let mine = session(&st, "usr_carol").await;
+        let stolen = session(&st, "usr_carol").await;
+        let bob = session(&st, "usr_bob").await;
+
+        let _ = set_user_password(
+            State(st.clone()),
+            Path("usr_carol".to_string()),
+            bearer(&mine),
+            password_body("carol", "carol2"),
+        )
+        .await
+        .unwrap();
+        assert!(p.get_session(&mine).await.unwrap().is_some());
+        assert!(p.get_session(&stolen).await.unwrap().is_none());
+        assert!(p.get_session(&bob).await.unwrap().is_some());
+
+        // Recovering through a reset token trusts no existing session at all.
+        let _ = reset_user_password(State(st.clone()), Path("usr_carol".to_string())).await.unwrap();
+        let token = p.load_reset_tokens().await.unwrap().remove(0).token;
+        let _ = set_user_password(
+            State(st.clone()),
+            Path("usr_carol".to_string()),
+            bearer(&mine),
+            Json(SetPasswordBody {
+                current_password: None,
+                new_password: "carol3".to_string(),
+                reset_token: Some(token),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(p.get_session(&mine).await.unwrap().is_none());
     }
 
     /// A member of a group an album is shared with may read its photos, but not

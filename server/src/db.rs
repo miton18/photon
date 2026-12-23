@@ -111,6 +111,42 @@ impl Persistence {
         Ok(())
     }
 
+    /// Store `u`'s new password and revoke the user's sessions, except
+    /// `keep_session`, in ONE transaction. `reset_token`, when that is what
+    /// authorized the change, is consumed in the same transaction; returns `false`
+    /// (nothing written) if it was already used.
+    pub async fn change_password(
+        &self,
+        u: &User,
+        reset_token: Option<&str>,
+        keep_session: Option<&str>,
+    ) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        if let Some(token) = reset_token {
+            let used = sqlx::query("UPDATE reset_tokens SET used = TRUE WHERE token = $1 AND NOT used")
+                .bind(token)
+                .execute(&mut *tx)
+                .await?;
+            if used.rows_affected() == 0 {
+                return Ok(false);
+            }
+        }
+        sqlx::query("UPDATE users SET password_hash = $2, salt = $3, pepper = $4 WHERE id = $1")
+            .bind(&u.id)
+            .bind(&u.password_hash)
+            .bind(&u.salt)
+            .bind(&u.pepper)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token IS DISTINCT FROM $2")
+            .bind(&u.id)
+            .bind(keep_session)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     pub async fn delete_user(&self, id: &str) -> Result<(), sqlx::Error> {
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(id)
