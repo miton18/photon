@@ -13,8 +13,8 @@ services:
       POSTGRES_DB: photon
     ports:
       - "5432:5432"
-    #volumes:
-    #  - pgdata:/var/lib/postgresql/data
+    volumes:
+      - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U photon -d photon"]
       interval: 5s
@@ -48,8 +48,8 @@ services:
       PHOTON_ML_URL: http://photon-ml:8000
     ports:
       - "3000:3000"
-    #volumes:
-    #  - media:/data
+    volumes:
+      - media:/data
     depends_on:
       db:
         condition: service_healthy
