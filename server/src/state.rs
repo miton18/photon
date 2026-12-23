@@ -2219,33 +2219,23 @@ impl AppState {
     }
 
     /// OCR (text recognition): run the ML sidecar's OCR over each photo and set
-    /// `Photo::ocr_text` from the recognized text. Like [`Self::embed_photos`],
-    /// this is part of the AI-analysis stage of import (called in
-    /// [`Self::import_phase_finalize`]) and is a NO-OP when ML is disabled
-    /// (`PHOTON_ML_URL` unset ⇒ `self.ml` is `None`) — no network, offline
-    /// behavior unchanged. OCR runs on the BEST available bytes for the photo:
-    /// the original upload bytes still in `pending_bytes` if present, else the
-    /// stored thumbnail bytes from [`Self::thumbs`]. The recognized text is only
-    /// written when non-empty (a blank result leaves the existing `ocr_text`
-    /// untouched), and any failure is best-effort — it never fails the upload.
-    /// `ocr_text` is already searchable (see `photo_matches`).
-    pub async fn ocr_photos(&mut self, batch_id: Option<&str>, ids: &[String]) {
-        let client = match &self.ml {
-            Some(c) => c.clone(),
-            None => return, // ML disabled (offline): nothing to do, no network.
-        };
+    /// `Photo::ocr_text`. Reads the ORIGINAL, as small text is illegible in the
+    /// 320px thumbnail, which only serves when there is no original. A blank result
+    /// or a failure leaves the existing text untouched. Does nothing when ML is
+    /// disabled.
+    pub async fn ocr_photos(&mut self, ids: &[String]) {
+        let Some(client) = self.ml.clone() else { return };
         for id in ids {
-            // RAW originals can't be decoded — skip (would 400).
-            if self.photos.get(id).map(|p| p.kind == "raw").unwrap_or(false) {
+            // Only pictures can be decoded: not a RAW, nor a video.
+            if self.photos.get(id).is_none_or(|p| p.kind != "photo") {
                 continue;
             }
-            // Prefer the original upload bytes (best OCR quality) when the worker
-            // still holds them; otherwise fall back to the stored thumbnail.
-            let bytes = batch_id
-                .and_then(|b| self.import_pending_bytes_for_photo(b, id))
-                .or_else(|| self.thumbs.get(id).map(|(b, _ct)| b.clone()));
-            let Some(bytes) = bytes else {
-                continue; // no bytes to OCR
+            let bytes = match self.load_original(id).await {
+                Some((b, _ct)) => b,
+                None => match self.thumbs.get(id) {
+                    Some((b, _ct)) => b.clone(),
+                    None => continue, // no bytes to OCR
+                },
             };
             if let Some(text) = client.ocr(bytes).await {
                 if let Some(p) = self.photos.get_mut(id) {
@@ -3077,22 +3067,6 @@ impl AppState {
         Some(photos.into_iter().map(|p| p.effective()).collect())
     }
 
-    /// The original upload bytes still pending for the import item that produced
-    /// `photo_id` in `batch_id`, if any (drained by the thumbnail phase, so this
-    /// is usually `None` by finalize — OCR then falls back to the thumbnail).
-    fn import_pending_bytes_for_photo(&self, batch_id: &str, photo_id: &str) -> Option<Vec<u8>> {
-        let file_id = self.imports.get(batch_id)?.items.iter().find_map(|i| {
-            if i.photo_id.as_deref() == Some(photo_id) {
-                Some(i.file_id.clone())
-            } else {
-                None
-            }
-        })?;
-        self.pending_bytes
-            .get(&(batch_id.to_string(), file_id))
-            .map(|(_fname, _ext, bytes)| bytes.clone())
-    }
-
     // ---- Async multi-stage import pipeline ----
     //
     // The HTTP POST creates an `ImportBatch` (one `ImportItem` per file, stage
@@ -3377,10 +3351,9 @@ impl AppState {
                 }
             }
         }
-        // OCR: extract text from the photos (original bytes if still pending,
-        // else thumbnail) and fill `ocr_text`. No-op offline.
+        // OCR: extract text from the photos and fill `ocr_text`. No-op offline.
         if feat.ocr {
-            self.ocr_photos(Some(batch_id), created_ids).await;
+            self.ocr_photos(created_ids).await;
             for id in created_ids {
                 if self.photos.get(id).is_some_and(|p| p.ocr_text.is_some()) {
                     self.persist_photo_part(id, PhotoPart::Ocr).await;
@@ -5120,7 +5093,7 @@ mod tests {
         // Pre-set a sentinel; a no-op OCR must leave it untouched.
         st.photos.get_mut("ph_a1").unwrap().ocr_text = Some("keep me".to_string());
         let ids = vec!["ph_a1".to_string(), "ph_a2".to_string()];
-        st.ocr_photos(None, &ids).await;
+        st.ocr_photos(&ids).await;
         assert_eq!(
             st.photos["ph_a1"].ocr_text.as_deref(),
             Some("keep me"),

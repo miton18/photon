@@ -1006,9 +1006,9 @@ pub fn tools() -> Vec<Tool> {
                 if let Some(al) = &album_id { if !st.albums.contains_key(al) { return Err("album not found".into()); } }
                 let ids = st.ingest_upload_bytes(&owner_id, files, &crate::extract::ExifExtractor);
                 st.store_thumbnails(&ids).await;
-                // CLIP embeddings + OCR (no-op offline; uses thumbnail bytes here).
+                // CLIP embeddings + OCR (no-op offline).
                 st.embed_photos(&ids).await;
-                st.ocr_photos(None, &ids).await;
+                st.ocr_photos(&ids).await;
                 if let Some(al) = &album_id {
                     if let Some(album) = st.albums.get_mut(al) {
                         for pid in &ids { if !album.photo_ids.contains(pid) { album.photo_ids.push(pid.clone()); } }
