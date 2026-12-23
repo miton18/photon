@@ -271,6 +271,8 @@ pub async fn authorize(
             // SMALL collections only (never the full photo/face working set).
             min.users = load_map(pool.load_users().await.map_err(db_err)?, |u| u.id.clone());
             min.albums = load_map(pool.load_albums().await.map_err(db_err)?, |a| a.id.clone());
+            // Albums can be shared with a GROUP: without its members the grant is lost.
+            min.groups = load_map(pool.load_groups().await.map_err(db_err)?, |g| g.id.clone());
             min.vaults = pool.load_vaults().await.map_err(db_err)?.into_iter().collect();
             min.photos.insert(p.id.clone(), p);
         }
