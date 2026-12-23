@@ -60,12 +60,15 @@ services:
   # Inference runs on ONNX Runtime (the `ort` crate) for CLIP + faces and the
   # `ocrs` crate for OCR. Models (ONNX / .rten files) are loaded once at startup
   # from PHOTON_ML_MODELS_DIR (/models) — mount them via the `models` volume or
-  # bake them into the image (see photon-ml/fetch-models.sh + README).
+  # bake them into the image (see photon-ml/fetch-models.sh + README). To fill the
+  # volume once (~800 MB, faces and OCR included), then load the models:
+  #   docker compose run --rm photon-ml fetch-models.sh
+  #   docker compose restart photon-ml
   # Switch models WITHOUT code changes via the *_MODEL file-name env vars below;
   # the embedding dim is auto-detected and reported by GET /health.
-  #   ViT-B-32 ONNX encoders -> dim 512 (default, light)
-  # NOTE: a different dim needs the pgvector column dim updated (migration) +
-  # re-embedding. In-memory cosine search adapts automatically. A missing model
+  #   SigLIP 2 base, 4-bit ONNX -> dim 768 (default, understands French)
+  # NOTE: vectors from different models cannot be compared. After a change of
+  # model, run the "Rebuild smart search" job in the admin console. A missing model
   # file does NOT crash the service — that capability is reported as not loaded
   # by /health and its endpoint returns 503.
   photon-ml:
@@ -74,8 +77,8 @@ services:
       # Directory the ONNX / .rten model files are loaded from.
       PHOTON_ML_MODELS_DIR: /models
       # CLIP name reported by /health; encoder ONNX file names are overridable
-      # via PHOTON_CLIP_IMAGE_MODEL / PHOTON_CLIP_TEXT_MODEL.
-      PHOTON_CLIP_MODEL: ViT-B-32
+      # via PHOTON_CLIP_IMAGE_MODEL / _TEXT_MODEL / PHOTON_CLIP_TOKENIZER.
+      PHOTON_CLIP_MODEL: siglip2-base-patch16-256
       # OCR (ocrs) recognition languages, comma-separated ISO codes (reported by
       # /health). Model files: PHOTON_OCR_DETECTION_MODEL / *_RECOGNITION_MODEL.
       PHOTON_OCR_LANGS: en,fr

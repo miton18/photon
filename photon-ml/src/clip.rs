@@ -1,4 +1,5 @@
-//! CLIP image + text encoders via ONNX Runtime (`ort`).
+//! CLIP-style image + text encoders (SigLIP 2, multilingual) via ONNX Runtime
+//! (`ort`).
 //!
 //! Produces L2-normalized embeddings in a shared image/text space so the Photon
 //! server can match free-text queries against photo content by cosine
@@ -10,20 +11,30 @@ use std::sync::Mutex;
 
 use anyhow::{anyhow, Context, Result};
 use image::imageops::FilterType;
-use instant_clip_tokenizer::{Token, Tokenizer};
 use ort::session::Session;
 use ort::value::Tensor;
+use tokenizers::Tokenizer;
 
 use crate::onnx::open_session;
 
-/// CLIP preprocessing constants (OpenAI/open_clip convention).
-const CLIP_SIZE: u32 = 224;
-const CLIP_MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_72];
-const CLIP_STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
-/// CLIP text context length (ViT-B-32 and friends).
-const CONTEXT_LEN: usize = 77;
+/// SigLIP 2 preprocessing (big_vision `siglip2_b16_256`): the whole image is
+/// stretched to a square — no crop, so nothing at the edges is lost — and scaled
+/// to [-1, 1].
+const IMAGE_SIZE: u32 = 256;
+/// Text context length the model was trained with; shorter queries are padded.
+const CONTEXT_LEN: usize = 64;
+/// Gemma vocabulary special ids.
+const PAD_ID: i64 = 0;
+const EOS_ID: i64 = 1;
 
-/// Loaded CLIP encoders. Sessions are wrapped in a `Mutex` because `ort` session
+/// Lowest cosine similarity at which a photo counts as a match for a query. This
+/// is a property of the MODEL, not of the search: SigLIP scores are much lower
+/// than CLIP's (good matches sit around 0.08–0.15). 0.07 was the best trade-off
+/// on 38 everyday French queries over ~900 labelled photos (recall 0.82,
+/// precision 0.62).
+pub const MIN_SCORE: f32 = 0.07;
+
+/// Loaded encoders. Sessions are wrapped in a `Mutex` because `ort` session
 /// `run` takes `&mut self`; inference is CPU-bound and serialized per request.
 pub struct Clip {
     image: Mutex<Session>,
@@ -34,24 +45,26 @@ pub struct Clip {
 }
 
 impl Clip {
-    /// Try to load both encoders. Returns `Ok(None)` (capability unavailable)
-    /// when either model file is missing, `Err` only on a genuine load failure.
-    pub fn try_load(image_path: &Path, text_path: &Path) -> Result<Option<Self>> {
-        if !image_path.exists() || !text_path.exists() {
+    /// Try to load both encoders and the tokenizer. Returns `Ok(None)`
+    /// (capability unavailable) when any file is missing, `Err` only on a genuine
+    /// load failure.
+    pub fn try_load(
+        image_path: &Path,
+        text_path: &Path,
+        tokenizer_path: &Path,
+    ) -> Result<Option<Self>> {
+        if !image_path.exists() || !text_path.exists() || !tokenizer_path.exists() {
             return Ok(None);
         }
-        let image = open_session(image_path)?;
-        let text = open_session(text_path)?;
-        let tokenizer = Tokenizer::new();
+        let tokenizer = Tokenizer::from_file(tokenizer_path)
+            .map_err(|e| anyhow!("loading tokenizer {}: {e}", tokenizer_path.display()))?;
         let clip = Self {
-            image: Mutex::new(image),
-            text: Mutex::new(text),
+            image: Mutex::new(open_session(image_path)?),
+            text: Mutex::new(open_session(text_path)?),
             tokenizer,
             // Re-derived from the first text run below.
             dim: 0,
         };
-        // Probe the text encoder once to learn the embedding dimension, exactly
-        // as the Python sidecar did.
         let probe = clip.embed_text("dim probe")?;
         Ok(Some(Self {
             dim: probe.len(),
@@ -59,74 +72,69 @@ impl Clip {
         }))
     }
 
-    /// Embed raw image bytes into the CLIP space (L2-normalized).
+    /// Embed raw image bytes into the shared space (L2-normalized).
     pub fn embed_image(&self, bytes: &[u8]) -> Result<Vec<f32>> {
         let img = image::load_from_memory(bytes)
             .context("decoding image")?
             .to_rgb8();
-        // CLIP preprocessing: resize shortest side to 224 then center-crop 224.
-        let resized = resize_center_crop(&img, CLIP_SIZE);
-        // CHW f32, normalized.
-        let mut data = vec![0f32; 3 * (CLIP_SIZE * CLIP_SIZE) as usize];
-        let plane = (CLIP_SIZE * CLIP_SIZE) as usize;
+        let resized =
+            image::imageops::resize(&img, IMAGE_SIZE, IMAGE_SIZE, FilterType::Triangle);
+        // CHW f32 in [-1, 1].
+        let plane = (IMAGE_SIZE * IMAGE_SIZE) as usize;
+        let mut data = vec![0f32; 3 * plane];
         for (i, px) in resized.pixels().enumerate() {
             for c in 0..3 {
-                let v = px[c] as f32 / 255.0;
-                data[c * plane + i] = (v - CLIP_MEAN[c]) / CLIP_STD[c];
+                data[c * plane + i] = px[c] as f32 / 127.5 - 1.0;
             }
         }
         let input = Tensor::from_array((
-            vec![1usize, 3, CLIP_SIZE as usize, CLIP_SIZE as usize],
+            vec![1usize, 3, IMAGE_SIZE as usize, IMAGE_SIZE as usize],
             data,
         ))?;
         let mut sess = self.image.lock().expect("clip image lock");
         let outputs = sess.run(ort::inputs![input])?;
-        let (_shape, out) = first_f32_output(&outputs)?;
-        Ok(l2_normalize(&out))
+        Ok(l2_normalize(&pooled_output(&outputs)?))
     }
 
-    /// Embed a free-text query into the same CLIP space (L2-normalized).
+    /// Embed a free-text query, in any language, into the same space
+    /// (L2-normalized).
     pub fn embed_text(&self, text: &str) -> Result<Vec<f32>> {
-        let tokens = self.tokenize(text);
-        // ONNX CLIP text encoders take int32 token ids of shape [1, 77].
-        let input = Tensor::from_array((vec![1usize, CONTEXT_LEN], tokens))?;
+        let input = Tensor::from_array((vec![1usize, CONTEXT_LEN], self.tokenize(text)?))?;
         let mut sess = self.text.lock().expect("clip text lock");
         let outputs = sess.run(ort::inputs![input])?;
-        let (_shape, out) = first_f32_output(&outputs)?;
-        Ok(l2_normalize(&out))
+        Ok(l2_normalize(&pooled_output(&outputs)?))
     }
 
-    /// CLIP BPE tokenization: `<start>` + bpe + `<end>`, padded/truncated to 77.
-    fn tokenize(&self, text: &str) -> Vec<i32> {
-        let mut tokens: Vec<Token> = Vec::new();
-        self.tokenizer.encode(text, &mut tokens);
-        let mut ids: Vec<i32> = Vec::with_capacity(CONTEXT_LEN);
-        ids.push(self.tokenizer.start_of_text().to_u16() as i32);
-        for t in tokens {
-            if ids.len() >= CONTEXT_LEN - 1 {
-                break;
-            }
-            ids.push(t.to_u16() as i32);
-        }
-        ids.push(self.tokenizer.end_of_text().to_u16() as i32);
-        ids.resize(CONTEXT_LEN, 0);
-        ids
+    /// Lowercase (the model only ever saw lowercase text), encode, end with EOS,
+    /// then pad to the context length. A long query is cut but keeps its EOS.
+    fn tokenize(&self, text: &str) -> Result<Vec<i64>> {
+        let encoding = self
+            .tokenizer
+            .encode(text.to_lowercase(), false)
+            .map_err(|e| anyhow!("tokenizing query: {e}"))?;
+        Ok(frame_tokens(encoding.get_ids()))
     }
 }
 
-/// Resize so the shorter side is `size`, then center-crop `size`x`size`.
-fn resize_center_crop(
-    img: &image::RgbImage,
-    size: u32,
-) -> image::RgbImage {
-    let (w, h) = img.dimensions();
-    let scale = size as f32 / w.min(h) as f32;
-    let nw = ((w as f32) * scale).round().max(size as f32) as u32;
-    let nh = ((h as f32) * scale).round().max(size as f32) as u32;
-    let resized = image::imageops::resize(img, nw, nh, FilterType::CatmullRom);
-    let x = (nw - size) / 2;
-    let y = (nh - size) / 2;
-    image::imageops::crop_imm(&resized, x, y, size, size).to_image()
+/// `ids… <eos> <pad>…`, exactly [`CONTEXT_LEN`] long.
+fn frame_tokens(ids: &[u32]) -> Vec<i64> {
+    let mut out: Vec<i64> = ids
+        .iter()
+        .take(CONTEXT_LEN - 1)
+        .map(|&id| i64::from(id))
+        .collect();
+    out.push(EOS_ID);
+    out.resize(CONTEXT_LEN, PAD_ID);
+    out
+}
+
+/// The sentence/image embedding of an encoder. The usual ONNX exports also return
+/// the per-token `last_hidden_state`, and list it first.
+fn pooled_output(outputs: &ort::session::SessionOutputs) -> Result<Vec<f32>> {
+    match outputs.get("pooler_output") {
+        Some(v) => Ok(v.try_extract_tensor::<f32>()?.1.to_vec()),
+        None => Ok(first_f32_output(outputs)?.1),
+    }
 }
 
 /// L2-normalize a vector; a zero vector is returned unchanged.
@@ -149,4 +157,43 @@ pub fn first_f32_output(
         .ok_or_else(|| anyhow!("model produced no outputs"))?;
     let (shape, data) = outputs[name].try_extract_tensor::<f32>()?;
     Ok((shape.iter().map(|&d| d as usize).collect(), data.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_tokens_appends_eos_and_pads() {
+        let ids = frame_tokens(&[2039, 28646, 51279]);
+        assert_eq!(ids.len(), CONTEXT_LEN);
+        assert_eq!(ids[..5], [2039, 28646, 51279, EOS_ID, PAD_ID]);
+    }
+
+    #[test]
+    fn frame_tokens_keeps_eos_when_the_query_is_too_long() {
+        let ids = frame_tokens(&[7; 200]);
+        assert_eq!(ids.len(), CONTEXT_LEN);
+        assert_eq!(ids[CONTEXT_LEN - 2..], [7, EOS_ID]);
+    }
+
+    /// Runs only where the real models are installed (`PHOTON_ML_MODELS_DIR`).
+    #[test]
+    #[ignore = "needs the SigLIP 2 model files"]
+    fn french_and_english_queries_agree() {
+        crate::onnx::init().unwrap();
+        let config = crate::config::Config::from_env();
+        let clip = Clip::try_load(
+            &config.model_path(&config.clip_image_file),
+            &config.model_path(&config.clip_text_file),
+            &config.model_path(&config.clip_tokenizer_file),
+        )
+        .unwrap()
+        .expect("model files present");
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+        let fr = clip.embed_text("Une voiture jaune").unwrap();
+        let same = dot(&fr, &clip.embed_text("a yellow car").unwrap());
+        let other = dot(&fr, &clip.embed_text("a birthday cake").unwrap());
+        assert!(same > other + 0.1, "same {same}, other {other}");
+    }
 }

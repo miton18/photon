@@ -153,7 +153,7 @@ async fn embed_image(State(state): State<AppState>, body: Bytes) -> Response {
 }
 
 // ---------------------------------------------------------------------------
-// POST /embed/text  ({"text": "..."}) -> {"embedding": [f32; dim]}
+// POST /embed/text  ({"text": "..."}) -> {"embedding": [f32; dim], "min_score": f32}
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -170,7 +170,9 @@ async fn embed_text(State(state): State<AppState>, payload: Json<TextRequest>) -
         return err(StatusCode::SERVICE_UNAVAILABLE, "CLIP model not loaded");
     };
     match clip.embed_text(text) {
-        Ok(embedding) => Json(json!({ "embedding": embedding })).into_response(),
+        Ok(embedding) => {
+            Json(json!({ "embedding": embedding, "min_score": clip::MIN_SCORE })).into_response()
+        }
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("embed failed: {e}")),
     }
 }
