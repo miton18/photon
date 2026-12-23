@@ -5,8 +5,8 @@
 #   Postgres → localhost:5432  (photon/photon)
 services:
   db:
-    # pgvector image (Postgres 17 + the `vector` extension) for CLIP embeddings.
-    image: pgvector/pgvector:pg17
+    # pgvector image (Postgres 19 + the `vector` extension) for CLIP embeddings.
+    image: pgvector/pgvector:pg19
     environment:
       POSTGRES_USER: photon
       POSTGRES_PASSWORD: photon
@@ -14,7 +14,7 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U photon -d photon"]
       interval: 5s

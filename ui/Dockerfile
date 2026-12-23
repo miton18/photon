@@ -1,7 +1,8 @@
 # ---- build ----
-FROM node:22-bookworm-slim AS build
+FROM node:26-trixie-slim AS build
 WORKDIR /app
-RUN corepack enable
+# corepack is no longer bundled with Node >= 25.
+RUN npm install -g pnpm@12
 COPY package.json pnpm-lock.yaml* ./
 RUN pnpm install --frozen-lockfile || pnpm install
 COPY . .

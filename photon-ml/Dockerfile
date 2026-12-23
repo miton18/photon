@@ -6,7 +6,7 @@
 # preinstalled libonnxruntime.
 
 # ---- build stage ----------------------------------------------------------
-FROM rust:1-bookworm AS build
+FROM rust:1-trixie AS build
 WORKDIR /src
 
 # `ort` downloads the onnxruntime binaries during the build, which needs network
@@ -16,17 +16,17 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Cache dependencies first.
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo "fn main() {}" > src/main.rs \
- && cargo build --release || true
+ && cargo build --release --locked || true
 RUN rm -rf src
 
 # Build the real sources.
 COPY src ./src
-RUN touch src/main.rs && cargo build --release
+RUN touch src/main.rs && cargo build --release --locked
 
 # ---- runtime stage --------------------------------------------------------
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 WORKDIR /app
 
 # Minimal runtime deps: TLS roots. libgcc/libstdc++ are already present in slim.

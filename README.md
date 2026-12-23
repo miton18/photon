@@ -89,6 +89,22 @@ cargo run          # http://0.0.0.0:3000  — GET /api/health
 # optional Postgres: DATABASE_URL=postgres://user:pass@localhost/photon cargo run
 ```
 
+**Upgrading a PostgreSQL 17 volume.** `docker-compose.yml` runs PostgreSQL 19, which
+refuses to start on a volume created by 17. Export before updating, then restore into a
+fresh volume (media files are in another volume and are not affected):
+
+```bash
+# before updating, with PostgreSQL 17 still running
+docker compose exec -T db pg_dump -U photon photon > photon.sql
+docker compose down
+docker volume ls                      # find the one ending in _pgdata
+docker volume rm <project>_pgdata     # only once photon.sql is safely written
+# after updating
+docker compose up -d --wait db
+docker compose exec -T db psql -U photon photon < photon.sql
+docker compose up -d --build
+```
+
 On an empty database the server creates one administrator:
 
 | Variable | Default |
@@ -191,7 +207,7 @@ cluster → name) — all locally, embeddings never leave your server.
 var. When it is **unset** the server never calls the sidecar, no network is used,
 and behavior is identical to keyword-only search — so builds/tests run fully
 offline. `docker compose up` wires it automatically
-(`PHOTON_ML_URL=http://photon-ml:8000`, db image `pgvector/pgvector:pg17`).
+(`PHOTON_ML_URL=http://photon-ml:8000`, db image `pgvector/pgvector:pg19`).
 See `photon-ml/README.md` for the sidecar API and how to run it standalone.
 
 ## Contributing

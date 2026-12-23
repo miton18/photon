@@ -4,8 +4,13 @@
 # each is built in its own dir and its binary copied into /plugins.
 
 # ---- build server + plugins ----
-FROM rust:1-bookworm AS build
+FROM rust:1-trixie AS build
 WORKDIR /app
+
+# protoc: photon-plugin-proto generates its gRPC code from the .proto at build time.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends protobuf-compiler \
+    && rm -rf /var/lib/apt/lists/*
 
 # Shared plugin contract + SDK (path deps), the server, and the example plugins.
 COPY photon-plugin-proto ./photon-plugin-proto
@@ -25,7 +30,7 @@ RUN mkdir -p /plugins \
     done
 
 # ---- runtime ----
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 # ca-certificates: TLS for S3/SMTP (rustls roots) · ffmpeg: video transcoding (optional)
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
