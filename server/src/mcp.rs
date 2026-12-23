@@ -494,7 +494,7 @@ pub fn tools() -> Vec<Tool> {
             description: "Set a user's OWN password using either their current password \
                           or a valid unused reset token. Args: {id, new_password, \
                           current_password?, reset_token?}. Only the user themself can set \
-                          their password; admins never can.",
+                          their password; admins never can. Signs the user out of every session.",
             input_schema: || obj_schema(&[
                 ("id", s_string()), ("new_password", s_string()),
                 ("current_password", s_string()), ("reset_token", s_string()),
@@ -505,33 +505,19 @@ pub fn tools() -> Vec<Tool> {
                 if actor.user_id != id {
                     return Err("forbidden: only the user may set their own password".into());
                 }
-                let new_password = arg_str(&a, "new_password")?;
-                let mut st = st.write().await;
-                if !st.users.contains_key(&id) { return Err("user not found".into()); }
-                let has_pw = st.users.get(&id).map(|u| u.password_hash.is_some()).unwrap_or(false);
-                let mut authorized = false;
-                let mut consume: Option<String> = None;
-                if let Some(tok) = arg_str_opt(&a, "reset_token") {
-                    if let Some(rt) = st.reset_tokens.get(&tok) {
-                        if !rt.used && rt.user_id == id
-                            && !crate::handlers::is_expired(&rt.created_at, crate::handlers::RESET_TTL_SECS)
-                        { authorized = true; consume = Some(tok); }
-                    }
-                }
-                let secret = st.password_secret().to_vec();
-                if !authorized {
-                    if let (Some(cur), true) = (arg_str_opt(&a, "current_password"), has_pw) {
-                        authorized = st.users.get(&id).map(|u| u.verify_password(&secret, &cur)).unwrap_or(false);
-                    }
-                }
-                if !authorized { return Err("forbidden: no valid credential".into()); }
-                let pepper = st.new_pepper();
-                if let Some(u) = st.users.get_mut(&id) { u.set_password(&secret, pepper, &new_password); }
-                if let Some(tok) = consume {
-                    if let Some(rt) = st.reset_tokens.get_mut(&tok) { rt.used = true; }
-                    st.persist_reset_token(&tok).await;
-                }
-                st.persist_user(&id).await;
+                let body = crate::models::SetPasswordBody {
+                    new_password: arg_str(&a, "new_password")?,
+                    current_password: arg_str_opt(&a, "current_password"),
+                    reset_token: arg_str_opt(&a, "reset_token"),
+                };
+                use crate::state::PasswordChangeError as E;
+                // The caller's session isn't known here, so ALL of them are revoked.
+                st.write().await.change_password(&id, &body, None).await.map_err(|e| match e {
+                    E::UnknownUser => "user not found",
+                    E::Locked => "too many attempts; locked out",
+                    E::Unauthorized => "forbidden: no valid credential",
+                    E::Storage => "storage error",
+                })?;
                 Ok(json!({ "ok": true }))
             }),
         },
@@ -1368,7 +1354,7 @@ pub fn tools() -> Vec<Tool> {
                 let user_id = arg_str(&a, "user_id")?;
                 require_self_or_admin(&actor, &user_id)?;
                 let pin = arg_str(&a, "pin")?;
-                let mut st = st.write().await;
+                let st = st.read().await;
                 if !st.users.contains_key(&user_id) { return Err("user not found".into()); }
                 let key = format!("vault:{user_id}");
                 if st.rate_locked(&key) { return Err("too many attempts; locked out".into()); }
