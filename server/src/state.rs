@@ -18,6 +18,18 @@ use crate::models::{
 use crate::storage::{LocalFsBackend, S3Backend, StorageBackend};
 use crate::transcode::{MediaFormat, RealTranscoder, TranscodePlan, Transcoder};
 
+/// Intersection over union of two `[x, y, w, h]` boxes: 1 for the same box, 0 when
+/// they do not touch.
+fn bbox_overlap(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let w = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    let h = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+    if w <= 0.0 || h <= 0.0 {
+        return 0.0;
+    }
+    let both = w * h;
+    both / (a[2] * a[3] + b[2] * b[3] - both)
+}
+
 /// Current time as an RFC3339 / ISO-8601 UTC string (e.g. "2026-06-23T10:00:00Z").
 pub fn now_rfc3339() -> String {
     OffsetDateTime::now_utc()
@@ -663,6 +675,17 @@ impl AppState {
         format!("{prefix}_{n}")
     }
 
+    /// [`Self::next_id`], skipping ids in use: a whole library can need more than
+    /// the block a snapshot reserves.
+    fn unused_id(&self, prefix: &str, in_use: impl Fn(&str) -> bool) -> String {
+        loop {
+            let id = self.next_id(prefix);
+            if !in_use(&id) {
+                return id;
+            }
+        }
+    }
+
     /// Seed the per-request id counter from a DB-reserved block base, so a request
     /// snapshot mints cluster-unique ids (the in-memory counter alone would reset
     /// to 0 on a fresh snapshot and collide). See `Persistence::next_id_base`.
@@ -995,9 +1018,24 @@ impl AppState {
         }
     }
 
+    /// Take the exclusive right to rewrite faces and people, then re-read them.
+    /// [`Self::persist_faces`] replaces an owner's whole set, so every change must
+    /// start from the current one: call this before making it, and keep the lock
+    /// until it is persisted. `None` in in-memory mode.
+    pub async fn lock_faces(&mut self) -> Result<Option<crate::db::FacesLock>, sqlx::Error> {
+        let Some(p) = self.persistence.clone() else { return Ok(None) };
+        let lock = p.lock_faces().await?;
+        self.faces = p.load_faces().await?.into_iter().map(|f| (f.id.clone(), f)).collect();
+        self.people = p.load_people().await?.into_iter().map(|pe| (pe.id.clone(), pe)).collect();
+        // Clustering mints ids: a snapshot's own counter starts at 0 and would
+        // reuse those of another photo's faces.
+        self.seed_id_counter(p.next_id_base().await?);
+        Ok(Some(lock))
+    }
+
     /// FACE RECOGNITION write-through: upsert every face + person of `owner`, and
     /// delete any rows for that owner that no longer exist in memory (clustering
-    /// rebuilds person ids). No-op in in-memory mode. Errors are logged + swallowed.
+    /// rebuilds person ids). Requires [`Self::lock_faces`]. No-op in in-memory mode. Errors are logged + swallowed.
     pub async fn persist_faces(&self, owner: &str) {
         let Some(p) = &self.persistence else { return };
         let faces: Vec<&crate::models::Face> =
@@ -2219,47 +2257,29 @@ impl AppState {
 
     // ---- Face recognition ----
 
-    /// FACE DETECTION: run the ML sidecar's `/faces` over the best bytes for each
-    /// photo (the original upload bytes still in `pending_bytes` if present, else
-    /// the stored thumbnail) and store the detected faces in [`Self::faces`].
-    /// Part of the AI-analysis stage of import (called in
-    /// [`Self::import_phase_finalize`]); a NO-OP when ML is disabled
-    /// (`PHOTON_ML_URL` unset ⇒ `self.ml` is `None`) — no network, offline
-    /// behavior unchanged. Re-detecting a photo first drops its previous faces so
-    /// repeated runs don't accumulate duplicates. Embeddings are stored
-    /// server-side only and never serialized. Best-effort: any failure leaves the
-    /// photo with no faces and never fails the upload.
-    pub async fn detect_faces(&mut self, batch_id: Option<&str>, ids: &[String]) {
-        let client = match &self.ml {
-            Some(c) => c.clone(),
-            None => return, // ML disabled (offline): nothing to do, no network.
-        };
+    /// FACE DETECTION: run the ML sidecar's `/faces` over each photo's full-size
+    /// bytes. Returns the faces found per scanned photo, boxes in ORIGINAL pixels,
+    /// for [`Self::store_detected_faces`]. A photo that could not be scanned is left
+    /// out; one without any face is returned empty. Does nothing when ML is disabled.
+    pub async fn detect_faces(&self, ids: &[String]) -> Vec<(String, Vec<crate::ml::DetectedFace>)> {
+        let mut scanned = Vec::new();
+        let Some(client) = &self.ml else { return scanned };
         for id in ids {
+            let Some(photo) = self.photos.get(id) else { continue };
             // Skip RAW photos: the detector can't decode RAW (it would 400). A
             // RAW that's a JPG's companion is never its own photo anyway.
-            if self.photos.get(id).map(|p| p.kind == "raw").unwrap_or(false) {
+            if photo.kind == "raw" {
                 continue;
             }
-            // Detect on FULL-RES bytes (crucial: small/distant faces are lost in the
-            // 320px thumbnail). Prefer the staged upload buffer, else the ORIGINAL
-            // from the storage backend (written durably in import stage 2, before
-            // this async finalize runs), else — last resort — the thumbnail. Boxes
-            // are remapped to original-pixel coordinates below regardless.
-            let bytes = if let Some(b) =
-                batch_id.and_then(|bid| self.import_pending_bytes_for_photo(bid, id))
-            {
-                Some(b)
-            } else if let Some((b, _ct)) = self.load_original(id).await {
-                Some(b)
-            } else {
-                self.thumbs.get(id).map(|(b, _ct)| b.clone())
-            };
-            let Some(bytes) = bytes else {
-                continue; // no bytes to scan
-            };
-            let (owner_id, ow, oh) = match self.photos.get(id) {
-                Some(p) => (p.owner_id.clone(), p.exif.width, p.exif.height),
-                None => continue,
+            let (ow, oh) = (photo.exif.width, photo.exif.height);
+            // Small/distant faces are lost in the 320px thumbnail: it is only the
+            // last resort.
+            let bytes = match self.load_original(id).await {
+                Some((b, _ct)) => b,
+                None => match self.thumbs.get(id) {
+                    Some((b, _ct)) => b.clone(),
+                    None => continue, // no bytes to scan
+                },
             };
             // Dimensions of the bytes we actually scan (may be the thumbnail), to
             // map detector boxes back into ORIGINAL-pixel coordinates — which is
@@ -2275,37 +2295,79 @@ impl AppState {
             } else {
                 (1.0, 1.0)
             };
-            if let Some(detected) = client.faces(bytes).await {
-                // Drop any prior faces for this photo (idempotent re-detection).
-                let stale: Vec<String> = self
-                    .faces
-                    .values()
-                    .filter(|f| f.photo_id == *id)
-                    .map(|f| f.id.clone())
-                    .collect();
-                for fid in stale {
-                    self.faces.remove(&fid);
+            if let Some(mut detected) = client.faces(bytes).await {
+                for d in &mut detected {
+                    d.bbox = [d.bbox[0] * sx, d.bbox[1] * sy, d.bbox[2] * sx, d.bbox[3] * sy];
                 }
-                for d in detected {
-                    let fid = self.next_id("face");
-                    let bbox = [d.bbox[0] * sx, d.bbox[1] * sy, d.bbox[2] * sx, d.bbox[3] * sy];
-                    self.faces.insert(
-                        fid.clone(),
-                        crate::models::Face {
-                            id: fid,
-                            photo_id: id.clone(),
-                            owner_id: owner_id.clone(),
-                            bbox,
-                            embedding: d.embedding,
-                            score: d.score,
-                            person_id: None,
-                            ignored: false,
-                            assigned_label: None,
-                            confirmed: false,
-                        },
-                    );
-                }
+                scanned.push((id.clone(), detected));
             }
+        }
+        scanned
+    }
+
+    /// Store the result of [`Self::detect_faces`], then re-cluster and persist the
+    /// owners concerned. Detection can take minutes, so it is applied to the faces
+    /// and people as they are NOW: names given and faces added meanwhile are kept.
+    pub async fn store_detected_faces(&mut self, scanned: Vec<(String, Vec<crate::ml::DetectedFace>)>) {
+        if scanned.is_empty() {
+            return;
+        }
+        let _lock = match self.lock_faces().await {
+            Ok(lock) => lock,
+            Err(e) => {
+                tracing::warn!("detected faces not stored: {e}");
+                return;
+            }
+        };
+        let mut owners = std::collections::BTreeSet::new();
+        for (photo_id, detected) in scanned {
+            if let Some(p) = self.photos.get(&photo_id) {
+                owners.insert(p.owner_id.clone());
+            }
+            self.replace_photo_faces(&photo_id, detected);
+        }
+        for owner in &owners {
+            self.cluster_faces(owner);
+            self.persist_faces(owner).await;
+        }
+    }
+
+    /// Replace a photo's faces with freshly detected ones. A face found again at the
+    /// same place keeps its id and what the user decided about it, so its person
+    /// keeps its name.
+    fn replace_photo_faces(&mut self, photo_id: &str, detected: Vec<crate::ml::DetectedFace>) {
+        let Some(owner_id) = self.photos.get(photo_id).map(|p| p.owner_id.clone()) else { return };
+        let mut known: Vec<crate::models::Face> =
+            self.faces.values().filter(|f| f.photo_id == photo_id).cloned().collect();
+        self.faces.retain(|_, f| f.photo_id != photo_id);
+        for d in detected {
+            let same = known
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (i, bbox_overlap(&f.bbox, &d.bbox)))
+                .filter(|(_, overlap)| *overlap >= 0.5)
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            let face = match same {
+                Some((i, _)) => crate::models::Face {
+                    bbox: d.bbox,
+                    embedding: d.embedding,
+                    score: d.score,
+                    ..known.swap_remove(i)
+                },
+                None => crate::models::Face {
+                    id: self.unused_id("face", |id| self.faces.contains_key(id)),
+                    photo_id: photo_id.to_string(),
+                    owner_id: owner_id.clone(),
+                    bbox: d.bbox,
+                    embedding: d.embedding,
+                    score: d.score,
+                    person_id: None,
+                    ignored: false,
+                    assigned_label: None,
+                    confirmed: false,
+                },
+            };
+            self.faces.insert(face.id.clone(), face);
         }
     }
 
@@ -2448,7 +2510,7 @@ impl AppState {
             let name = best_prior.and_then(|pr| pr.name.clone());
             let birthdate = best_prior.and_then(|pr| pr.birthdate.clone());
             let hidden = best_prior.map(|pr| pr.hidden).unwrap_or(false);
-            let pid = self.next_id("person");
+            let pid = self.unused_id("person", |id| self.people.contains_key(id));
             if let Some(pr) = best_prior {
                 old_to_new.insert(pr.id.clone(), pid.clone());
                 carried.insert(pid.clone(), pr.relationships.clone());
@@ -3325,21 +3387,11 @@ impl AppState {
                 }
             }
         }
-        // FACE RECOGNITION: detect faces (original bytes if still pending, else
-        // thumbnail) and incrementally cluster the owner's faces into People.
-        // No-op offline. The full re-cluster also runs in the daily job.
+        // FACE RECOGNITION: detect faces and incrementally cluster the owner's
+        // faces into People. No-op offline. The full re-cluster also runs in the daily job.
         if feat.faces {
-            self.detect_faces(Some(batch_id), created_ids).await;
-            if self.ml.is_some() {
-                let owner = self.imports.get(batch_id).map(|b| b.owner_id.clone());
-                if let Some(owner) = owner {
-                    self.cluster_faces(&owner);
-                    self.persist_faces(&owner).await;
-                    for id in created_ids {
-                        self.persist_photo_part(id, PhotoPart::People).await;
-                    }
-                }
-            }
+            let scanned = self.detect_faces(created_ids).await;
+            self.store_detected_faces(scanned).await;
         }
         // Best-effort: push thumbnails to the configured storage backend, except
         // for a photo edited since: its stored thumbnail already shows the edit.
@@ -3434,7 +3486,7 @@ impl AppState {
     /// Run the AI-analysis stage over a single photo with the default
     /// [`HeuristicAnalyzer`], using the stored thumbnail bytes (from
     /// [`Self::thumbs`]) when present, else `None`. Writes `ocr_text`,
-    /// `ai_tags`, `ai_people`, sets `analyzed = true`, and persists (write-through
+    /// `ai_tags`, sets `analyzed = true`, and persists (write-through
     /// is a no-op in in-memory mode). Returns `false` if the photo is unknown.
     ///
     /// To swap in a real OCR/face backend, construct a different [`Analyzer`]
@@ -3457,7 +3509,7 @@ impl AppState {
         if let Some(p) = self.photos.get_mut(id) {
             p.ocr_text = result.ocr_text;
             p.ai_tags = result.tags;
-            p.ai_people = result.people;
+            // `ai_people` is left alone: it follows the named faces.
             p.analyzed = true;
         }
         true

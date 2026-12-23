@@ -906,7 +906,7 @@ pub async fn upload_file(
             None => {
                 let st2 = st.clone();
                 tokio::spawn(async move {
-                    crate::jobs::detect_faces_for(&st2, &id, &owner).await;
+                    crate::jobs::detect_faces_for(&st2, &id).await;
                 });
             }
         }
@@ -1716,19 +1716,11 @@ pub async fn name_person(
     Path(person_id): Path<String>,
     Json(body): Json<crate::models::NamePersonBody>,
 ) -> Result<StatusCode, StatusCode> {
-    // Postgres-first: rename in a DB snapshot, write faces + affected photos back.
+    // Postgres-first: rename in a DB snapshot, write its owner's faces back.
     let mut snap = request_snapshot(&st).await.or_500()?;
+    let _lock = snap.lock_faces().await.or_500()?;
     let owner = snap.name_person(&person_id, &body.name).or_404()?;
     snap.persist_faces(&owner).await;
-    let photo_ids: Vec<String> = snap
-        .photos
-        .values()
-        .filter(|p| p.owner_id == owner)
-        .map(|p| p.id.clone())
-        .collect();
-    for pid in photo_ids {
-        snap.persist_photo_part(&pid, PhotoPart::People).await;
-    }
     Ok(StatusCode::OK)
 }
 
@@ -1743,6 +1735,7 @@ pub async fn add_relationship(
 ) -> Result<StatusCode, StatusCode> {
     let _p = st.read().await.persistence.clone().or_500()?;
     let mut snap = request_snapshot(&st).await.or_500()?;
+    let _lock = snap.lock_faces().await.or_500()?;
     // Distinguish "unknown person" (404) from "invalid link" (400).
     if !snap.people.contains_key(&person_id) || !snap.people.contains_key(&body.other_person_id) {
         return Err(StatusCode::NOT_FOUND);
@@ -1762,6 +1755,7 @@ pub async fn remove_relationship(
 ) -> Result<StatusCode, StatusCode> {
     let _p = st.read().await.persistence.clone().or_500()?;
     let mut snap = request_snapshot(&st).await.or_500()?;
+    let _lock = snap.lock_faces().await.or_500()?;
     let owner = snap
         .unlink_people(&person_id, &other_person_id)
         .or_404()?;
@@ -1824,6 +1818,7 @@ pub async fn set_person_birthdate(
     Json(body): Json<crate::models::BirthdateBody>,
 ) -> Result<StatusCode, StatusCode> {
     let mut snap = request_snapshot(&st).await.or_500()?;
+    let _lock = snap.lock_faces().await.or_500()?;
     let owner = snap.set_person_birthdate(&person_id, body.birthdate).or_404()?;
     snap.persist_faces(&owner).await;
     Ok(StatusCode::OK)
@@ -1836,6 +1831,7 @@ pub async fn set_person_cover(
     Json(body): Json<crate::models::CoverBody>,
 ) -> Result<StatusCode, StatusCode> {
     let mut snap = request_snapshot(&st).await.or_500()?;
+    let _lock = snap.lock_faces().await.or_500()?;
     let owner = snap.set_person_cover(&person_id, &body.face_id).or_404()?;
     snap.persist_faces(&owner).await;
     Ok(StatusCode::OK)
@@ -1849,6 +1845,7 @@ pub async fn approve_faces(
     Json(body): Json<crate::models::FaceIdsBody>,
 ) -> Result<StatusCode, StatusCode> {
     let mut snap = request_snapshot(&st).await.or_500()?;
+    let _lock = snap.lock_faces().await.or_500()?;
     let owner = snap.approve_faces(&person_id, &body.face_ids).or_404()?;
     snap.persist_faces(&owner).await;
     Ok(StatusCode::OK)
@@ -1861,6 +1858,7 @@ pub async fn ignore_faces(
     Json(body): Json<crate::models::FaceIdsBody>,
 ) -> Result<StatusCode, StatusCode> {
     let mut snap = request_snapshot(&st).await.or_500()?;
+    let _lock = snap.lock_faces().await.or_500()?;
     let owner = snap.ignore_faces(&person_id, &body.face_ids).or_404()?;
     snap.persist_faces(&owner).await;
     Ok(StatusCode::OK)
@@ -1873,6 +1871,7 @@ pub async fn move_faces(
     Json(body): Json<crate::models::MoveFacesBody>,
 ) -> Result<StatusCode, StatusCode> {
     let mut snap = request_snapshot(&st).await.or_500()?;
+    let _lock = snap.lock_faces().await.or_500()?;
     let owner = snap
         .move_faces(&person_id, &body.face_ids, &body.to_person_id)
         .ok_or(StatusCode::BAD_REQUEST)?;
@@ -1887,6 +1886,7 @@ pub async fn merge_people(
     Json(body): Json<crate::models::MergeBody>,
 ) -> Result<StatusCode, StatusCode> {
     let mut snap = request_snapshot(&st).await.or_500()?;
+    let _lock = snap.lock_faces().await.or_500()?;
     let owner = snap.merge_people(&person_id, &body.into_person_id).ok_or(StatusCode::BAD_REQUEST)?;
     snap.persist_faces(&owner).await;
     Ok(StatusCode::OK)
@@ -1898,6 +1898,7 @@ pub async fn hide_person(
     Path(person_id): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     let mut snap = request_snapshot(&st).await.or_500()?;
+    let _lock = snap.lock_faces().await.or_500()?;
     let owner = snap.hide_person(&person_id).or_404()?;
     snap.persist_faces(&owner).await;
     Ok(StatusCode::OK)
@@ -5250,6 +5251,89 @@ mod tests {
         let got = pool.get_album("alb_t").await.unwrap().unwrap();
         assert_eq!(got.photo_ids, vec![id, id2]);
         assert_eq!(got.shares.len(), 1);
+    }
+
+    /// Connect `st` to a stand-in for the ML sidecar. `/faces` finds the same person
+    /// at the same place on every photo; `/ocr` reads the size of the image it gets.
+    async fn connect_fake_ml(st: &Shared) {
+        use axum::routing::post;
+        use image::GenericImageView as _;
+        let app = axum::Router::new()
+            .route(
+                "/faces",
+                post(|| async {
+                    Json(serde_json::json!({ "faces": [
+                        { "bbox": [10.0, 10.0, 50.0, 50.0], "embedding": [1.0, 0.0], "score": 0.9 }
+                    ] }))
+                }),
+            )
+            .route(
+                "/ocr",
+                post(|body: Bytes| async move {
+                    let (w, h) = image::load_from_memory(&body).unwrap().dimensions();
+                    Json(serde_json::json!({ "text": format!("{w}x{h}") }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        st.write().await.ml = Some(crate::ml::MlClient::at(url));
+    }
+
+    /// Names given and faces found while an import is being processed survive it,
+    /// and a full re-detection keeps the names.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn face_detection_keeps_names_and_other_faces(pool: PgPool) {
+        let st = shared(pool).await;
+        connect_fake_ml(&st).await;
+        let pool = st.read().await.persistence.clone().unwrap();
+        let first = pending_import(&st, None).await.2;
+        crate::jobs::detect_faces_for(&st, &first).await;
+        let (snap, batch_id, last) = pending_import(&st, None).await;
+
+        // Meanwhile, another photo is scanned and the person gets a name.
+        let second = pending_import(&st, None).await.2;
+        crate::jobs::detect_faces_for(&st, &second).await;
+        assert_eq!(pool.load_faces().await.unwrap().len(), 2, "each photo keeps its face");
+        let person = pool.load_people().await.unwrap().remove(0).id;
+        let body = crate::models::NamePersonBody { name: "Dana".to_string() };
+        name_person(State(st.clone()), Path(person), Json(body)).await.unwrap();
+
+        let check = async |step: &str| {
+            let people = pool.load_people().await.unwrap();
+            assert_eq!(people.len(), 1, "{step}");
+            assert_eq!(people[0].name.as_deref(), Some("Dana"), "{step}");
+            for id in [&first, &second, &last] {
+                assert_eq!(pool.faces_for_photo(id).await.unwrap().len(), 1, "{step}");
+                assert_eq!(pool.get_photo(id).await.unwrap().unwrap().ai_people, ["Dana"], "{step}");
+            }
+        };
+        enrich_import(snap, batch_id, vec![last.clone()]).await;
+        check("import").await;
+        let ids = |faces: Vec<crate::models::Face>| {
+            faces.into_iter().map(|f| f.id).collect::<std::collections::BTreeSet<_>>()
+        };
+        let before = ids(pool.load_faces().await.unwrap());
+
+        // Every photo is scanned again, the seeded ones (without bytes) excepted.
+        crate::jobs::run_named(&st, "reset_faces", "manual").await.unwrap();
+        check("reset").await;
+        assert_eq!(ids(pool.load_faces().await.unwrap()), before);
+    }
+
+    /// Two changes to the same library at once: neither may undo the other.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_face_changes_are_all_kept(pool: PgPool) {
+        let st = shared(pool).await;
+        connect_fake_ml(&st).await;
+        let pool = st.read().await.persistence.clone().unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..8 {
+            ids.push(pending_import(&st, None).await.2);
+        }
+        futures_util::future::join_all(ids.iter().map(|id| crate::jobs::detect_faces_for(&st, id))).await;
+        assert_eq!(pool.load_faces().await.unwrap().len(), 8);
+        assert_eq!(pool.load_people().await.unwrap().len(), 1);
     }
 
     /// Every edit bakes over a photo row read earlier: it must only touch the

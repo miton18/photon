@@ -196,6 +196,10 @@ async fn body_ai_analysis(snap: &mut AppState) -> (&'static str, i64, String) {
 async fn body_duplicates(snap: &mut AppState) -> (&'static str, i64, String) {
     let found = snap.detect_duplicates();
     snap.persist_duplicates().await;
+    let _lock = match snap.lock_faces().await {
+        Ok(lock) => lock,
+        Err(e) => return ("failed", 0, format!("database error: {e}")),
+    };
     let mut owners: Vec<String> = snap.faces.values().map(|f| f.owner_id.clone()).collect();
     owners.sort();
     owners.dedup();
@@ -233,6 +237,10 @@ async fn body_rebuild_thumbnails(snap: &mut AppState) -> (&'static str, i64, Str
 /// Re-cluster every owner's faces into People (no detection — uses existing face
 /// embeddings) and persist the rebuilt clusters.
 async fn body_recluster_faces(snap: &mut AppState) -> (&'static str, i64, String) {
+    let _lock = match snap.lock_faces().await {
+        Ok(lock) => lock,
+        Err(e) => return ("failed", 0, format!("database error: {e}")),
+    };
     let mut owners: Vec<String> = snap.faces.values().map(|f| f.owner_id.clone()).collect();
     owners.sort();
     owners.dedup();
@@ -262,14 +270,8 @@ async fn body_redetect_faces(snap: &mut AppState) -> (&'static str, i64, String)
     if n == 0 {
         return ("success", 0, "no photos missing faces".to_string());
     }
-    snap.detect_faces(None, &todo).await;
-    let mut owners: Vec<String> = snap.faces.values().map(|f| f.owner_id.clone()).collect();
-    owners.sort();
-    owners.dedup();
-    for owner in &owners {
-        snap.cluster_faces(owner);
-        snap.persist_faces(owner).await;
-    }
+    let scanned = snap.detect_faces(&todo).await;
+    snap.store_detected_faces(scanned).await;
     ("success", n as i64, format!("ran face detection on {n} photo(s) that had none"))
 }
 
@@ -290,19 +292,9 @@ async fn body_reset_faces(snap: &mut AppState) -> (&'static str, i64, String) {
         .map(|p| p.id.clone())
         .collect();
     let n = todo.len();
-    snap.detect_faces(None, &todo).await;
-    // Re-cluster + persist EVERY photo owner: this rewrites their face/people rows
-    // to the freshly-detected set, deleting anything no longer present (Postgres-
-    // first replace), so a removed false positive is gone from the DB too.
-    let mut owners: Vec<String> = snap.photos.values().map(|p| p.owner_id.clone()).collect();
-    owners.sort();
-    owners.dedup();
-    let mut faces = 0i64;
-    for owner in &owners {
-        snap.cluster_faces(owner);
-        snap.persist_faces(owner).await;
-        faces += snap.faces.values().filter(|f| &f.owner_id == owner).count() as i64;
-    }
+    let scanned = snap.detect_faces(&todo).await;
+    let faces: usize = scanned.iter().map(|(_, found)| found.len()).sum();
+    snap.store_detected_faces(scanned).await;
     ("success", n as i64, format!("re-detected {n} photo(s) → {faces} face(s) after reset"))
 }
 
@@ -402,7 +394,7 @@ pub struct DetectFaces {
 impl TaskHandler for DetectFaces {
     const IDENTIFIER: &'static str = "detect_faces";
     async fn run(self, ctx: WorkerContext) -> impl IntoTaskHandlerResult {
-        detect_faces_for(&shared(&ctx), &self.photo_id, &self.owner_id).await;
+        detect_faces_for(&shared(&ctx), &self.photo_id).await;
         Ok::<(), String>(())
     }
 }
@@ -410,14 +402,13 @@ impl TaskHandler for DetectFaces {
 /// Detect faces on a single photo + re-cluster its owner. Shared by the durable
 /// [`DetectFaces`] task and the inline fallback (when there's no worker queue).
 /// Loads a fresh DB snapshot, runs detection, and persists the rebuilt clusters.
-pub async fn detect_faces_for(st: &Shared, photo_id: &str, owner_id: &str) {
+pub async fn detect_faces_for(st: &Shared, photo_id: &str) {
     let Some(mut snap) = crate::handlers::request_snapshot(st).await else { return };
     if snap.ml.is_none() {
         return;
     }
-    snap.detect_faces(None, std::slice::from_ref(&photo_id.to_string())).await;
-    snap.cluster_faces(owner_id);
-    snap.persist_faces(owner_id).await;
+    let scanned = snap.detect_faces(&[photo_id.to_string()]).await;
+    snap.store_detected_faces(scanned).await;
 }
 
 /// Generic durable runner for an ON-DEMAND named job triggered from the admin
