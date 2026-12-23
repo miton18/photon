@@ -345,8 +345,9 @@ docker compose up --build
 <span class="c"># Postgres → localhost:5432          (photon/photon)</span></code></pre>
 
       <p style="color:var(--text-muted);font-size:var(--text-md)">
-        The seeded demo accounts use the first name as the password —
-        <code>alice</code> is the admin. Note that the ML sidecar needs its ONNX
+        On first start the server creates one administrator,
+        <code>admin@localhost</code>, and prints its password once
+        (<code>docker compose logs server</code>). Note that the ML sidecar needs its ONNX
         model files: <code>photon-ml/fetch-models.sh</code> downloads them, and
         until they are in place the sidecar reports those capabilities as not
         loaded and Photon behaves as if search were keyword-only.

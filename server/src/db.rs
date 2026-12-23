@@ -111,6 +111,24 @@ impl Persistence {
         Ok(())
     }
 
+    /// Create the first administrator. Returns `false` when its row already exists:
+    /// of several instances booting on one empty database, exactly one creates it.
+    pub async fn insert_first_admin(&self, u: &User) -> Result<bool, sqlx::Error> {
+        let done = sqlx::query(
+            "INSERT INTO users (id, name, email, password_hash, salt, pepper, is_admin) \
+             VALUES ($1,$2,$3,$4,$5,$6,TRUE) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&u.id)
+        .bind(&u.name)
+        .bind(&u.email)
+        .bind(&u.password_hash)
+        .bind(&u.salt)
+        .bind(&u.pepper)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
     /// Store `u`'s new password and revoke the user's sessions, except
     /// `keep_session`, in ONE transaction. `reset_token`, when that is what
     /// authorized the change, is consumed in the same transaction; returns `false`
