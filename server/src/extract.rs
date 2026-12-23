@@ -103,15 +103,31 @@ pub fn extract(bytes: &[u8], _filename: &str) -> Exif {
         }
 
         // GPS coordinates.
-        out.lat = reader
-            .get_field(Tag::GPSLatitude, In::PRIMARY)
-            .map(|f| f.display_value().to_string());
-        out.lng = reader
-            .get_field(Tag::GPSLongitude, In::PRIMARY)
-            .map(|f| f.display_value().to_string());
+        out.lat = coordinate(&reader, Tag::GPSLatitude, Tag::GPSLatitudeRef, 90.0);
+        out.lng = coordinate(&reader, Tag::GPSLongitude, Tag::GPSLongitudeRef, 180.0);
     }
 
     out
+}
+
+/// Read a GPS coordinate as decimal degrees and hemisphere ("45.75833° N"), the
+/// format [`crate::state::parse_coord`] and the clients parse. EXIF stores degrees,
+/// minutes and seconds, always positive, with the hemisphere in a separate tag.
+/// Without a valid hemisphere the place is unknown: no coordinate rather than a
+/// wrong one.
+fn coordinate(reader: &exif::Exif, tag: Tag, ref_tag: Tag, max: f64) -> Option<String> {
+    let hemisphere = match string_field(reader, ref_tag)?.trim().to_ascii_uppercase().chars().next()? {
+        c @ ('N' | 'S') if ref_tag == Tag::GPSLatitudeRef => c,
+        c @ ('E' | 'W') if ref_tag == Tag::GPSLongitudeRef => c,
+        _ => return None,
+    };
+    let Value::Rational(dms) = &reader.get_field(tag, In::PRIMARY)?.value else { return None };
+    let degrees: f64 = dms.iter().zip([1.0, 60.0, 3600.0]).map(|(v, unit)| v.to_f64() / unit).sum();
+    // Cameras without a fix write 0/0, which is not a number.
+    if dms.is_empty() || !(0.0..=max).contains(&degrees) {
+        return None;
+    }
+    Some(format!("{degrees:.5}° {hemisphere}"))
 }
 
 /// Normalise an EXIF datetime ("2008:05:30 15:56:01" or "2008-05-30 15:56:01")
@@ -146,6 +162,50 @@ fn string_field(reader: &exif::Exif, tag: Tag) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Dms = [(u32, u32); 3];
+
+    /// The coordinates extracted from a file holding these GPS tags.
+    fn gps(lat: Dms, lat_ref: &str, lng: Dms, lng_ref: &str) -> (Option<String>, Option<String>) {
+        use exif::{Field, Rational};
+        let dms = |v: Dms| Value::Rational(v.iter().map(|&(num, denom)| Rational { num, denom }).collect());
+        let text = |s: &str| Value::Ascii(vec![s.as_bytes().to_vec()]);
+        let fields = [
+            (Tag::GPSLatitudeRef, text(lat_ref)),
+            (Tag::GPSLatitude, dms(lat)),
+            (Tag::GPSLongitudeRef, text(lng_ref)),
+            (Tag::GPSLongitude, dms(lng)),
+        ]
+        .map(|(tag, value)| Field { tag, ifd_num: In::PRIMARY, value });
+        let mut writer = exif::experimental::Writer::new();
+        fields.iter().for_each(|f| writer.push_field(f));
+        let mut out = std::io::Cursor::new(Vec::new());
+        writer.write(&mut out, false).unwrap();
+        let exif = extract(out.get_ref(), "gps.tif");
+        (exif.lat, exif.lng)
+    }
+
+    #[test]
+    fn coordinates_keep_hemisphere_minutes_and_seconds() {
+        let parse = |c: Option<String>| crate::state::parse_coord(c.as_deref()).unwrap();
+        // Bordeaux, seconds as hundredths.
+        let (lat, lng) = gps([(44, 1), (50, 1), (1644, 100)], "N", [(0, 1), (34, 1), (4560, 100)], "W");
+        assert_eq!(lat.as_deref(), Some("44.83790° N"));
+        assert_eq!(lng.as_deref(), Some("0.57933° W"));
+        assert!((parse(lat) - 44.8379).abs() < 1e-4);
+        assert!((parse(lng) + 0.57933).abs() < 1e-4);
+        // Sydney, as degrees and decimal minutes.
+        let (lat, lng) = gps([(33, 1), (5208, 100), (0, 1)], "S", [(151, 1), (1254, 100), (0, 1)], "E");
+        assert!((parse(lat) + 33.868).abs() < 1e-4);
+        assert!((parse(lng) - 151.209).abs() < 1e-4);
+    }
+
+    #[test]
+    fn unusable_coordinates_are_dropped() {
+        let ok = [(1, 1), (0, 1), (0, 1)];
+        assert_eq!(gps([(0, 0); 3], "N", ok, ""), (None, None), "no fix, no hemisphere");
+        assert_eq!(gps([(91, 1), (0, 1), (0, 1)], "N", ok, "N"), (None, None), "out of range, wrong axis");
+    }
 
     /// Encode a 2x2 RGB JPEG in-memory and assert dimensions come back as 2x2.
     /// EXIF tags will be absent (that's fine); the test asserts no panic and
