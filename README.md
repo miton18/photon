@@ -184,30 +184,36 @@ flutter run
 
 Photon supports **open-vocabulary** semantic photo search — natural-language
 queries like `yellow car` / `voiture jaune` matched against photo *content*, not
-just keywords/tags. It uses **CLIP** embeddings served by a small **ML sidecar**
+just keywords/tags. It uses CLIP-style embeddings from the multilingual
+**SigLIP 2** model (French works as well as English), served by a small **ML sidecar**
 (`photon-ml/`, a pure-**Rust** axum service running ONNX models via
-[`ort`](https://github.com/pykeio/ort); CLIP ViT-B-32, dim 512, CPU-friendly).
+[`ort`](https://github.com/pykeio/ort); SigLIP 2 base, dim 768, CPU-friendly).
 The same sidecar also powers OCR and on-device **face recognition** (detect →
 cluster → name) — all locally, embeddings never leave your server.
 
 **How it works**
 
 - On upload, after thumbnail generation, the server sends the thumbnail to the
-  sidecar `POST /embed/image` and stores the returned 512-dim L2-normalized
+  sidecar `POST /embed/image` and stores the returned 768-dim L2-normalized
   vector on the photo (`clip_embedding`, server-side only).
 - On search, `GET /api/users/{id}/search?q=...` embeds the query text via
   `POST /embed/text` and ranks the user's access-scoped (and facet-filtered)
   candidates by **cosine similarity** to their image embeddings, best match
-  first. Add `&semantic=false` to force the legacy keyword/substring search.
+  first. Photos whose name, people, place, tags or text contain the query itself
+  come before them, so searching a person's name finds that person.
+  Add `&semantic=false` to force the legacy keyword/substring search.
 - In Postgres mode the vector is persisted as a portable `float8[]` column
-  (`clip_embedding`); migration `0003_embeddings.sql` also provisions a
-  `vector(512)` column + ivfflat index (pgvector) as the production ANN index.
+  (`clip_embedding`); the migrations also provision a
+  `vector(768)` column + ivfflat index (pgvector) as the production ANN index.
 
 **Offline by default.** The whole feature is gated on the `PHOTON_ML_URL` env
 var. When it is **unset** the server never calls the sidecar, no network is used,
 and behavior is identical to keyword-only search — so builds/tests run fully
 offline. `docker compose up` wires it automatically
 (`PHOTON_ML_URL=http://photon-ml:8000`, db image `pgvector/pgvector:pg19`).
+Fill the model volume once with
+`docker compose run --rm photon-ml fetch-models.sh`, restart `photon-ml`, then run
+**Rebuild smart search** in the admin console for the photos already imported.
 See `photon-ml/README.md` for the sidecar API and how to run it standalone.
 
 ## Contributing

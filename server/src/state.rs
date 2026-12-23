@@ -163,6 +163,22 @@ fn photo_kind(ext: &str) -> &'static str {
 /// effective text fields (title/caption/city/country/tags/people). `needle` is
 /// assumed already lowercased.
 fn photo_matches(p: &Photo, needle: &str) -> bool {
+    photo_haystack(p).iter().any(|h| h.contains(needle))
+}
+
+/// Whether `needle` occurs in `text` as whole words: "chat" is found in "mon
+/// chat.jpg" but not in "chateau.jpg". Both are assumed lowercased.
+fn contains_words(text: &str, needle: &str) -> bool {
+    !needle.is_empty()
+        && text.match_indices(needle).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + needle.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+}
+
+/// The lowercased text fields a free-text search looks into.
+fn photo_haystack(p: &Photo) -> Vec<String> {
     let v = p.effective();
     let mut hay: Vec<String> = vec![v.filename.to_lowercase()];
     if let Some(s) = &v.title {
@@ -197,7 +213,7 @@ fn photo_matches(p: &Photo, needle: &str) -> bool {
     for person in &p.ai_people {
         hay.push(person.to_lowercase());
     }
-    hay.iter().any(|h| h.contains(needle))
+    hay
 }
 
 /// Structured search filters (engine-agnostic). Free text is `q`; the rest are
@@ -3356,33 +3372,49 @@ impl AppState {
     /// CONTEXT RECOGNITION (CLIP): semantic ranking of `candidates` (already
     /// access-filtered [`PhotoView`]s, newest-first) against a free-text query.
     ///
-    /// When ML is available, embeds `query` once, scores each candidate that has
-    /// a `clip_embedding` by cosine similarity, drops those below `min_score`,
-    /// and returns them sorted by descending similarity (best matches first).
-    /// Candidates without an embedding are excluded from the semantic result.
+    /// When ML is available, embeds `query` once and returns, in this order:
+    ///   1. the photos whose text (people, place, tags, title, OCR…) contains the
+    ///      query as whole words, so a person's name finds that person;
+    ///   2. the photos that look like the query, best cosine similarity first, down
+    ///      to the model's own `min_score`;
+    ///   3. the photos whose text contains the query inside a longer word.
     /// Returns `None` when ML is disabled or the query embedding fails, so the
     /// caller can fall back to the existing keyword/facet results unchanged.
     pub async fn semantic_rank(
         &self,
         candidates: Vec<PhotoView>,
         query: &str,
-        min_score: f32,
     ) -> Option<Vec<PhotoView>> {
         let client = self.ml.as_ref()?;
-        let qvec = client.embed_text(query).await?;
-        let mut scored: Vec<(f32, PhotoView)> = candidates
-            .into_iter()
-            .filter_map(|view| {
-                let p = self.photos.get(&view.id)?;
-                let emb = p.clip_embedding.as_ref()?;
-                let score = crate::ml::cosine_similarity(&qvec, emb)?;
-                if score >= min_score { Some((score, view)) } else { None }
-            })
-            .collect();
+        let q = client.embed_text(query).await?;
+        let needle = query.trim().to_lowercase();
+        let mut named: Vec<PhotoView> = Vec::new();
+        let mut scored: Vec<(f32, PhotoView)> = Vec::new();
+        let mut partial: Vec<PhotoView> = Vec::new();
+        for view in candidates {
+            let Some(p) = self.photos.get(&view.id) else { continue };
+            let hay = photo_haystack(p);
+            if hay.iter().any(|h| contains_words(h, &needle)) {
+                named.push(view);
+                continue;
+            }
+            let score = p
+                .clip_embedding
+                .as_ref()
+                .and_then(|emb| crate::ml::cosine_similarity(&q.embedding, emb))
+                .filter(|score| *score >= q.min_score);
+            if let Some(score) = score {
+                scored.push((score, view));
+            } else if hay.iter().any(|h| h.contains(&needle)) {
+                partial.push(view);
+            }
+        }
         // Highest similarity first; ties keep the input (newest-first) order via a
         // stable sort.
         scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        Some(scored.into_iter().map(|(_, v)| v).collect())
+        named.extend(scored.into_iter().map(|(_, v)| v));
+        named.extend(partial);
+        Some(named)
     }
 
     // ---- AI analysis (import stage 4) ----
@@ -5009,8 +5041,48 @@ mod tests {
         assert!(st.ml.is_none(), "test_state must have ML disabled");
         st.photos.get_mut("ph_a1").unwrap().clip_embedding = Some(vec![1.0, 0.0, 0.0]);
         let candidates = st.search("usr_alice", "");
-        let res = st.semantic_rank(candidates, "yellow car", 0.2).await;
+        let res = st.semantic_rank(candidates, "yellow car").await;
         assert!(res.is_none(), "ML disabled must yield no semantic ranking");
+    }
+
+    #[test]
+    fn contains_words_needs_whole_words() {
+        assert!(contains_words("mon chat.jpg", "chat"));
+        assert!(contains_words("chateau et chat", "chat"));
+        assert!(contains_words("léa martin", "léa"));
+        assert!(!contains_words("chateau.jpg", "chat"));
+        assert!(!contains_words("béléa", "léa"));
+        assert!(!contains_words("chat", ""));
+    }
+
+    /// The query itself found in a photo's text wins over the look of the photo,
+    /// then come the look-alikes best first, then partial words. Vectors of another
+    /// model (other dimension) are ignored, not compared.
+    #[tokio::test]
+    async fn semantic_rank_puts_exact_names_first() {
+        let ml = crate::ml::tests::fake_sidecar(vec![1.0, 0.0], 0.07).await;
+        let mut st = test_state();
+        st.ml = Some(ml);
+        let mut candidates = st.search("usr_alice", "");
+        // One more than the seed has: a copy of the last photo under a new id.
+        let mut extra = st.photos[&candidates[3].id].clone();
+        extra.id = "ph_extra".to_string();
+        candidates.push(extra.effective());
+        st.photos.insert(extra.id.clone(), extra);
+        let ids: Vec<String> = candidates.iter().map(|v| v.id.clone()).collect();
+        let set = |st: &mut AppState, i: usize, person: &str, emb: Vec<f32>| {
+            let p = st.photos.get_mut(&ids[i]).unwrap();
+            p.ai_people = vec![person.to_string()];
+            p.clip_embedding = Some(emb);
+        };
+        set(&mut st, 0, "Zoélie", vec![0.0, 1.0]); // partial word only
+        set(&mut st, 1, "Max", vec![0.1, 0.99]); // weak look-alike
+        set(&mut st, 2, "Max", vec![1.0, 0.0]); // strong look-alike
+        set(&mut st, 3, "Zoé", vec![0.0, 1.0]); // the person
+        set(&mut st, 4, "Max", vec![1.0, 0.0, 0.0]); // vector of another model
+        let order: Vec<String> =
+            st.semantic_rank(candidates, "Zoé").await.unwrap().into_iter().map(|v| v.id).collect();
+        assert_eq!(order, [&ids[3], &ids[2], &ids[1], &ids[0]].map(String::clone));
     }
 
     /// OCR is inert when ML is disabled: `ocr_photos` makes no network call and

@@ -40,7 +40,22 @@ struct EmbedTextRequest<'a> {
 #[derive(Deserialize)]
 struct EmbedResponse {
     embedding: Vec<f32>,
+    /// Only sent for text (see [`QueryEmbedding::min_score`]).
+    min_score: Option<f32>,
 }
+
+/// A search query in the photos' embedding space.
+#[derive(Debug, Clone)]
+pub struct QueryEmbedding {
+    pub embedding: Vec<f32>,
+    /// Cosine similarity from which a photo matches. It depends on the model, so
+    /// the sidecar provides it.
+    pub min_score: f32,
+}
+
+/// Used when the sidecar gives no `min_score`: the usual floor for CLIP ViT-B-32,
+/// which older sidecars serve.
+const DEFAULT_MIN_SCORE: f32 = 0.2;
 
 #[derive(Deserialize)]
 struct OcrResponse {
@@ -105,12 +120,12 @@ impl MlClient {
             .body(bytes)
             .send()
             .await;
-        Self::parse(resp).await
+        Self::parse("/embed/image", resp).await.map(|r| r.embedding)
     }
 
     /// Embed a free-text query (e.g. "yellow car" / "voiture jaune") into the
-    /// same CLIP space. Returns an L2-normalized vector, or `None` on failure.
-    pub async fn embed_text(&self, text: &str) -> Option<Vec<f32>> {
+    /// same space (L2-normalized), or `None` on failure.
+    pub async fn embed_text(&self, text: &str) -> Option<QueryEmbedding> {
         let url = format!("{}/embed/text", self.base_url);
         let resp = self
             .http
@@ -118,7 +133,10 @@ impl MlClient {
             .json(&EmbedTextRequest { text })
             .send()
             .await;
-        Self::parse(resp).await
+        Self::parse("/embed/text", resp).await.map(|r| QueryEmbedding {
+            embedding: r.embedding,
+            min_score: r.min_score.unwrap_or(DEFAULT_MIN_SCORE),
+        })
     }
 
     /// OCR raw image bytes via the sidecar's `POST /ocr`, returning the joined
@@ -263,10 +281,13 @@ impl MlClient {
     }
 
     /// Decode an embedding response, logging and swallowing any error.
-    async fn parse(resp: Result<reqwest::Response, reqwest::Error>) -> Option<Vec<f32>> {
+    async fn parse(
+        endpoint: &str,
+        resp: Result<reqwest::Response, reqwest::Error>,
+    ) -> Option<EmbedResponse> {
         match resp {
             Ok(r) if r.status().is_success() => match r.json::<EmbedResponse>().await {
-                Ok(body) if !body.embedding.is_empty() => Some(body.embedding),
+                Ok(body) if !body.embedding.is_empty() => Some(body),
                 Ok(_) => {
                     tracing::warn!("ML sidecar returned an empty embedding");
                     None
@@ -277,7 +298,7 @@ impl MlClient {
                 }
             },
             Ok(r) => {
-                log_ml_status("/embed/image", r.status());
+                log_ml_status(endpoint, r.status());
                 None
             }
             Err(e) => {
@@ -314,8 +335,29 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A client wired to a local stand-in for the sidecar that answers every
+    /// `/embed/*` call with the same vector.
+    pub(crate) async fn fake_sidecar(embedding: Vec<f32>, min_score: f32) -> MlClient {
+        let body = serde_json::json!({ "embedding": embedding, "min_score": min_score });
+        let reply = move || {
+            let body = body.clone();
+            async move { axum::Json(body) }
+        };
+        let app = axum::Router::new()
+            .route("/embed/text", axum::routing::post(reply.clone()))
+            .route("/embed/image", axum::routing::post(reply));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        MlClient {
+            base_url,
+            http: reqwest::Client::new(),
+            faces_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        }
+    }
 
     #[test]
     fn cosine_identical_is_one() {
