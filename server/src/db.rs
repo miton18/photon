@@ -255,7 +255,7 @@ impl Persistence {
         // CONTEXT RECOGNITION (CLIP): the embedding is stored as a portable
         // `float8[]` column (`clip_embedding`) that maps cleanly to/from
         // `Vec<f32>` via sqlx's runtime API without the `pgvector` crate. The
-        // companion `vector(512)` column + ivfflat index (see migration 0003) is
+        // companion `vector(768)` column + ivfflat index (see migration 0002) is
         // the production ANN index; this `float8[]` is the source of truth the
         // server reads back. `f32 -> f64` widening is lossless.
         sqlx::query(
@@ -1382,6 +1382,18 @@ impl Persistence {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.as_ref().map(row_to_photo))
+    }
+
+    /// Store a photo's search embedding, and nothing else: the job that computes them
+    /// runs for a long time and must not write back an outdated copy of the photo.
+    pub async fn set_photo_embedding(&self, id: &str, embedding: &[f32]) -> Result<(), sqlx::Error> {
+        let embedding: Vec<f64> = embedding.iter().map(|&x| x as f64).collect();
+        sqlx::query("UPDATE photos SET clip_embedding = $2 WHERE id = $1")
+            .bind(id)
+            .bind(embedding)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Single photo by id — Postgres-first read (one statement = one transaction).

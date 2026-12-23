@@ -60,6 +60,7 @@ pub const JOB_NAMES: &[&str] = &[
     "redetect_faces",
     "reset_faces",
     "reextract_metadata",
+    "embed_photos",
 ];
 
 pub fn is_job(name: &str) -> bool {
@@ -90,6 +91,7 @@ pub async fn run_named(st: &Shared, name: &str, trigger: &str) -> Option<crate::
         "redetect_faces" => body_redetect_faces(&mut snap).await,
         "reset_faces" => body_reset_faces(&mut snap).await,
         "reextract_metadata" => body_reextract_metadata(&mut snap).await,
+        "embed_photos" => body_embed_photos(&snap).await,
         // Plugin jobs: a subprocess plugin owns this name. Route it through the
         // SAME JobRun recording + telemetry wrapping as the built-ins below, so it
         // shows up in AdminStats history. Any transport/timeout error degrades to a
@@ -243,6 +245,45 @@ async fn body_rebuild_thumbnails(snap: &mut AppState) -> (&'static str, i64, Str
         rebuilt += 1;
     }
     ("success", rebuilt, format!("rebuilt {rebuilt} thumbnail(s)"))
+}
+
+/// Compute the smart-search embedding of every photo that has none, or whose
+/// vector comes from another model (other dimension): photos imported while
+/// recognition was off, or before a change of model. Can be run again at any time;
+/// it resumes where it stopped.
+async fn body_embed_photos(snap: &AppState) -> (&'static str, i64, String) {
+    if !snap.storage.features.clip {
+        return ("failed", 0, "smart search is turned off in the settings".to_string());
+    }
+    let (Some(client), Some(db)) = (&snap.ml, &snap.persistence) else {
+        return ("failed", 0, "recognition is not configured (PHOTON_ML_URL)".to_string());
+    };
+    let Some(probe) = client.embed_text("photo").await else {
+        return ("failed", 0, "the search model is not available".to_string());
+    };
+    let dim = probe.embedding.len();
+    let todo: Vec<&String> = snap
+        .photos
+        .values()
+        .filter(|p| p.deleted_at.is_none())
+        .filter(|p| p.clip_embedding.as_ref().is_none_or(|e| e.len() != dim))
+        .map(|p| &p.id)
+        .collect();
+    let (mut done, mut skipped) = (0i64, 0i64);
+    for id in todo {
+        let embedding = match snap.load_thumb(id).await {
+            Some((bytes, _ct)) => client.embed_image(bytes).await,
+            None => None,
+        };
+        match embedding {
+            Some(e) => match db.set_photo_embedding(id, &e).await {
+                Ok(()) => done += 1,
+                Err(e) => return ("failed", done, format!("database error: {e}")),
+            },
+            None => skipped += 1,
+        }
+    }
+    ("success", done, format!("embedded {done} photo(s), skipped {skipped}"))
 }
 
 /// Re-cluster every owner's faces into People (no detection — uses existing face

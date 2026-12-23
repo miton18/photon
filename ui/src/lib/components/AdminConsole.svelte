@@ -646,7 +646,7 @@
             <div class="pna-card-head"><h3><Icon name="wrench" size={16} />Maintenance</h3></div>
             <p class="pna-muted">Re-process the library — runs as a background job</p>
             <div class="pna-maint">
-              {#each [['Rebuild all thumbnails', 'Regenerate previews for every photo', 'image', 'rebuild_thumbnails', 'Rebuild'], ['Re-run face recognition', 'Re-detect and re-cluster people', 'scan-face', 'recluster_faces', 'Re-run'], ['Re-extract metadata', 'Re-read EXIF for the whole library', 'aperture', 'reextract_metadata', 'Re-extract']] as [label, hint, ic, jobName, cta] (jobName)}
+              {#each [['Rebuild all thumbnails', 'Regenerate previews for every photo', 'image', 'rebuild_thumbnails', 'Rebuild'], ['Re-run face recognition', 'Re-detect and re-cluster people', 'scan-face', 'recluster_faces', 'Re-run'], ['Re-extract metadata', 'Re-read EXIF for the whole library', 'aperture', 'reextract_metadata', 'Re-extract'], ['Rebuild smart search', 'Make every photo searchable by description', 'search', 'embed_photos', 'Rebuild']] as [label, hint, ic, jobName, cta] (jobName)}
                 <div class="pna-maint-row">
                   <span class="pna-maint-ic"><Icon name={ic} size={17} /></span>
                   <div class="pna-maint-txt">

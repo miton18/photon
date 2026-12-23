@@ -1643,7 +1643,8 @@ pub async fn search_photos(
     // similarity instead of keyword substring match. We build the candidate set
     // from the SAME access scope + facet filters (camera/date/place/geo) but with
     // the free-text term cleared, then let `semantic_rank` order them by meaning.
-    // Any failure (no embeddings, query embed fails) falls back to keyword search.
+    // A photo whose text contains the query (a person's name, a place…) still comes
+    // first. If the query can't be embedded, fall back to keyword search.
     let want_semantic = query.semantic.unwrap_or(true) && st.ml.is_some() && !q.trim().is_empty();
     if want_semantic {
         let facet_only = crate::state::SearchFilters {
@@ -1655,9 +1656,7 @@ pub async fn search_photos(
             near: filters.near,
         };
         let candidates = st.search_filtered(&id, &facet_only);
-        // 0.2 is a permissive CLIP cosine floor: high enough to drop unrelated
-        // photos, low enough to keep loose-but-plausible matches.
-        if let Some(ranked) = st.semantic_rank(candidates, &q, 0.2).await {
+        if let Some(ranked) = st.semantic_rank(candidates, &q).await {
             return Ok(Json(ranked));
         }
     }
@@ -2954,7 +2953,7 @@ pub struct AdminStats {
 /// POST /api/admin/jobs/{name}/run — trigger a background job on demand (admin
 /// only via `path_authz`). Runs synchronously and returns the recorded run.
 /// Names: trash_purge, s3_backup, ai_analysis, duplicates, rebuild_thumbnails,
-/// recluster_faces, reextract_metadata.
+/// recluster_faces, reextract_metadata, embed_photos.
 /// Whether `name` is a runnable job: either a built-in ([`crate::jobs::is_job`])
 /// or a job owned by a registered subprocess plugin. Used to gate the on-demand
 /// run endpoint so plugin jobs are accepted too.
@@ -4280,6 +4279,45 @@ mod tests {
     /// after a mutating handler must reload first to see the change.
     async fn reload(st: &Shared) {
         st.write().await.load_from_db().await.expect("reload from db");
+    }
+
+    /// The `embed_photos` job gives a vector to photos that have none or an outdated
+    /// one, leaves the others and the rest of the row alone, and says why it can't run.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn embed_photos_job_fills_missing_and_outdated_vectors(pool: PgPool) {
+        let st = shared(pool).await;
+        let run = crate::jobs::run_named(&st, "embed_photos", "manual").await.unwrap();
+        assert_eq!(run.outcome, "failed", "recognition is not configured");
+
+        let p = st.read().await.persistence.clone().unwrap();
+        st.write().await.ml = Some(crate::ml::tests::fake_sidecar(vec![0.6, 0.8], 0.07).await);
+        let mut ids: Vec<String> = {
+            let g = st.read().await;
+            g.photos.values().filter(|p| p.deleted_at.is_none()).map(|p| p.id.clone()).collect()
+        };
+        ids.sort();
+        let [missing, outdated, fresh] = [&ids[0], &ids[1], &ids[2]];
+        {
+            let g = st.read().await;
+            let backend = g.active_backend();
+            for id in [missing, outdated, fresh] {
+                backend.put_object(&format!("thumbs/{id}.webp"), b"thumb").await.unwrap();
+            }
+        }
+        p.set_photo_embedding(outdated, &[1.0, 0.0, 0.0]).await.unwrap(); // other model
+        p.set_photo_embedding(fresh, &[1.0, 0.0]).await.unwrap(); // up to date
+        let before = p.get_photo(missing).await.unwrap().unwrap();
+
+        let run = crate::jobs::run_named(&st, "embed_photos", "manual").await.unwrap();
+        assert_eq!((run.outcome.as_str(), run.items), ("success", 2));
+        let after = p.get_photo(missing).await.unwrap().unwrap();
+        assert_eq!(after.clip_embedding, Some(vec![0.6, 0.8]));
+        assert_eq!(after.filename, before.filename);
+        assert_eq!(p.get_photo(outdated).await.unwrap().unwrap().clip_embedding, Some(vec![0.6, 0.8]));
+        assert_eq!(p.get_photo(fresh).await.unwrap().unwrap().clip_embedding, Some(vec![1.0, 0.0]));
+
+        let run = crate::jobs::run_named(&st, "embed_photos", "manual").await.unwrap();
+        assert_eq!(run.items, 0, "nothing left to do");
     }
 
     /// Drive `login` and decode its `Response` into `(status, json_body)`. `login`
