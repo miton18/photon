@@ -38,8 +38,9 @@ ndarray = "0.17"
 ocrs = "0.14"
 rten = "0.28"
 
-# CLIP text tokenizer (BPE, ships the CLIP vocab/merges).
-instant-clip-tokenizer = "0.1"
+# SigLIP 2 text tokenizer (reads the model's `tokenizer.json`). `fancy-regex` is
+# the pure-Rust regex backend, instead of the default C library.
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
 
 anyhow = "1"
 

@@ -2,8 +2,8 @@
 
 A small, CPU-friendly **Rust** ([axum](https://github.com/tokio-rs/axum)) service
 that gives Photon **open-vocabulary context recognition**: it turns images and
-text into vectors in the **same** [CLIP](https://github.com/mlfoundations/open_clip)
-embedding space, so a free-text query like `yellow car` / `voiture jaune` can be
+text into vectors in the **same** embedding space (CLIP-style, with the
+multilingual [SigLIP 2](https://huggingface.co/google/siglip2-base-patch16-256) model), so a free-text query like `yellow car` / `voiture jaune` can be
 matched against photo *content* by cosine similarity — no fixed label set.
 
 It also does **OCR** (text extraction) so any text inside a photo (signs, labels,
@@ -22,8 +22,8 @@ runs exactly as before (offline).
 
 | Capability | Library | Runtime | Models |
 |------------|---------|---------|--------|
-| CLIP image/text embeddings | [`ort`](https://crates.io/crates/ort) 2.0.0-rc.15 (ONNX Runtime), [`instant-clip-tokenizer`](https://crates.io/crates/instant-clip-tokenizer) | ONNX Runtime (bundled) | CLIP image + text encoder ONNX |
-| OCR | [`ocrs`](https://crates.io/crates/ocrs) 0.14 (+ [`rten`](https://crates.io/crates/rten) 0.28) | rten (pure Rust) | ocrs detection + recognition `.rten` |
+| Image/text embeddings | [`ort`](https://crates.io/crates/ort) 2.0.0-rc.15 (ONNX Runtime), [`tokenizers`](https://crates.io/crates/tokenizers) | ONNX Runtime (bundled) | SigLIP 2 base (Apache-2.0) ONNX, 4-bit |
+| OCR | [`ocrs`](https://crates.io/crates/ocrs) 0.14 (+ [`rten`](https://crates.io/crates/rten) 0.28) | rten (pure Rust) | ocrs detection + recognition `.onnx` |
 | Faces | [`ort`](https://crates.io/crates/ort) (AuraFace: SCRFD + ArcFace) | ONNX Runtime (bundled) | AuraFace pack (Apache-2.0) ONNX |
 
 ONNX Runtime is fetched and **statically bundled into the binary** at build time
@@ -35,13 +35,15 @@ crate.
 
 | Method | Path           | Body                       | Response                          |
 |--------|----------------|----------------------------|-----------------------------------|
-| GET    | `/health`      | —                          | `{"status":"ok","model":…,"dim":512,"ocr":{…},"faces":{…},"clip_loaded":bool}` |
+| GET    | `/health`      | —                          | `{"status":"ok","model":…,"dim":768,"ocr":{…},"faces":{…},"clip_loaded":bool}` |
 | POST   | `/embed/image` | raw image bytes            | `{"embedding": [f32; dim]}` (L2-normalized) |
-| POST   | `/embed/text`  | `{"text": "yellow car"}`   | `{"embedding": [f32; dim]}` (L2-normalized) |
+| POST   | `/embed/text`  | `{"text": "voiture jaune"}` | `{"embedding": [f32; dim], "min_score": 0.07}` (L2-normalized) |
 | POST   | `/ocr`         | raw image bytes            | `{"text": "joined\ntext", "lines": ["per","line"]}` |
 | POST   | `/faces`       | raw image bytes            | `{"faces": [{"bbox":[x,y,w,h], "embedding":[f32; 512], "score":0.99}]}` (embeddings L2-normalized) |
 
-Embeddings are L2-normalized, so a dot product equals cosine similarity. `/ocr`
+Embeddings are L2-normalized, so a dot product equals cosine similarity.
+`min_score` is the similarity from which a photo counts as a match: it belongs to
+the model, so the server reads it from here instead of hard-coding it. `/ocr`
 returns the recognized text both joined (newline-separated) and per-line; an
 image with no detectable text yields an empty string + empty list (HTTP 200).
 `/faces` returns one entry per detected face (`bbox` is `[x,y,w,h]` in pixels); an
@@ -66,12 +68,13 @@ be swapped without code changes (same spirit as the original sidecar):
 | Env var | Default | Purpose |
 |---------|---------|---------|
 | `PHOTON_ML_MODELS_DIR` | `/models` | directory all model files are read from |
-| `PHOTON_CLIP_MODEL` | `ViT-B-32` | CLIP name reported by `/health` |
-| `PHOTON_CLIP_IMAGE_MODEL` | `clip_image.onnx` | CLIP image encoder ONNX file |
-| `PHOTON_CLIP_TEXT_MODEL` | `clip_text.onnx` | CLIP text encoder ONNX file |
+| `PHOTON_CLIP_MODEL` | `siglip2-base-patch16-256` | model name reported by `/health` |
+| `PHOTON_CLIP_IMAGE_MODEL` | `siglip2_image.onnx` | SigLIP 2 image encoder ONNX file |
+| `PHOTON_CLIP_TEXT_MODEL` | `siglip2_text.onnx` | SigLIP 2 text encoder ONNX file |
+| `PHOTON_CLIP_TOKENIZER` | `siglip2_tokenizer.json` | tokenizer of the text encoder |
 | `PHOTON_OCR_LANGS` | `en,fr` | OCR langs reported by `/health` |
-| `PHOTON_OCR_DETECTION_MODEL` | `text-detection.rten` | ocrs detection model |
-| `PHOTON_OCR_RECOGNITION_MODEL` | `text-recognition.rten` | ocrs recognition model |
+| `PHOTON_OCR_DETECTION_MODEL` | `text-detection.onnx` | ocrs detection model |
+| `PHOTON_OCR_RECOGNITION_MODEL` | `text-recognition.onnx` | ocrs recognition model |
 | `PHOTON_FACE_MODEL` | `auraface` | face pack name reported by `/health` |
 | `PHOTON_FACE_DETECTION_MODEL` | `scrfd.onnx` | AuraFace SCRFD detector ONNX (Apache-2.0) |
 | `PHOTON_FACE_RECOGNITION_MODEL` | `auraface.onnx` | AuraFace/ArcFace 512-d embedder ONNX (Apache-2.0) |
@@ -79,12 +82,12 @@ be swapped without code changes (same spirit as the original sidecar):
 
 Expected model formats:
 
-- **CLIP image encoder**: input `[1,3,224,224]` f32 (CLIP mean/std normalized,
-  RGB, CHW), output `[1, dim]` (512 for ViT-B-32). `dim` is inferred at startup
-  from the text encoder and reported by `/health`.
-- **CLIP text encoder**: input `[1,77]` int32 token ids (CLIP BPE,
-  `<start>` … `<end>`, padded to 77), output `[1, dim]`.
-- **OCR**: ocrs `.rten` (or `.onnx`) detection + recognition models.
+- **Image encoder**: input `[1,3,256,256]` f32 in `[-1, 1]` (RGB, CHW, whole image
+  stretched to a square), output `pooler_output` `[1, dim]` (768 for SigLIP 2 base).
+- **Text encoder**: input `[1,64]` int64 token ids (lowercased text, Gemma
+  tokenizer, `<eos>`, padded with 0), output `pooler_output` `[1, dim]`. `dim` is
+  inferred from it at startup and reported by `/health`.
+- **OCR**: ocrs `.onnx` (or `.rten`) detection + recognition models.
 - **SCRFD** (detection, AuraFace): input `[1,3,640,640]` f32, `(px-127.5)/128`
   RGB CHW (letterboxed top-left). Score + bbox-distance heads over strides 8/16/32
   (2 anchors); `distance2bbox` decode, NMS-filtered, mapped back to source pixels.
@@ -95,18 +98,16 @@ Expected model formats:
 
 The service builds and starts with **no models present** (capabilities just stay
 disabled). To enable them, either mount a `/models` volume or bake models in.
-`fetch-models.sh` downloads the OCR models AND the face models (YuNet + SFace
-from the OpenCV Zoo, permissive licenses) by default, plus any CLIP models whose
-source URLs you provide:
+`fetch-models.sh` downloads the search, OCR and face models by default (~800 MB):
 
 ```bash
-PHOTON_ML_MODELS_DIR=./models ./fetch-models.sh          # OCR + faces by default
-CLIP_IMAGE_URL=… CLIP_TEXT_URL=… \
-  PHOTON_ML_MODELS_DIR=./models ./fetch-models.sh        # + CLIP
+PHOTON_ML_MODELS_DIR=./models ./fetch-models.sh
+docker compose run --rm photon-ml fetch-models.sh        # or into the compose volume
 ```
 
-See the comments in `fetch-models.sh` for sources (ocrs-models for OCR; the fal.ai
-AuraFace pack for faces; open_clip / ONNX exports for CLIP). Override
+See the comments in `fetch-models.sh` for sources (onnx-community's export of
+Google's SigLIP 2 for search; ocrs-models for OCR; the fal.ai AuraFace pack for
+faces). Override
 `FACE_DET_URL` / `FACE_REC_URL` to use a different (licensed) face pack.
 
 ## Build & run
@@ -132,7 +133,7 @@ Smoke test:
 ```bash
 curl localhost:8000/health
 curl -X POST localhost:8000/embed/text -H 'content-type: application/json' \
-     -d '{"text":"yellow car"}'
+     -d '{"text":"voiture jaune"}'
 curl -X POST localhost:8000/embed/image \
      -H 'content-type: application/octet-stream' --data-binary @photo.jpg
 curl -X POST localhost:8000/ocr \

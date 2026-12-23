@@ -6,21 +6,19 @@
 # its capability (/health reports which are loaded) and that endpoint returns 503.
 #
 # Capabilities + expected default file names (override via env, see README):
-#   CLIP   : clip_image.onnx        (image encoder, ViT-B-32, 512-d)
-#            clip_text.onnx         (text encoder,  ViT-B-32, 512-d)
-#   OCR    : text-detection.rten    (ocrs detection model)
-#            text-recognition.rten  (ocrs recognition model)
+#   SEARCH : siglip2_image.onnx     (SigLIP 2 image encoder, 256x256, 768-d)
+#            siglip2_text.onnx      (SigLIP 2 text encoder, multilingual, 768-d)
+#            siglip2_tokenizer.json (its tokenizer)
+#   OCR    : text-detection.onnx    (ocrs detection model)
+#            text-recognition.onnx  (ocrs recognition model)
 #   FACES  : scrfd.onnx             (AuraFace SCRFD detector, 640x640)
 #            auraface.onnx          (AuraFace/ArcFace embedder, 112x112, 512-d)
 #
-# Sources to obtain these (no single canonical mirror; pick what you trust):
-#   - OCR (ocrs): the official robertknight/ocrs-models release assets, e.g.
-#       https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.rten
-#       https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.rten
-#   - CLIP ViT-B-32 image/text ONNX: export from open_clip / Hugging Face
-#       (e.g. the `Qdrant/clip-ViT-B-32-vision` / `...-text` ONNX exports) or
-#       export yourself with torch.onnx; ensure the image encoder takes
-#       [1,3,224,224] f32 (CLIP mean/std) and the text encoder takes [1,77] int32.
+# Where they come from (each URL can be overridden, see below):
+#   - SEARCH: Google's SigLIP 2 base (Apache-2.0), ONNX export published by
+#       onnx-community. The 4-bit files (~530 MB in all, instead of 1.5 GB) rank
+#       photos as well as the full-precision ones; the 8-bit files do not.
+#   - OCR (ocrs): the official robertknight/ocrs-models files.
 #   - FACES: the AuraFace pack (fal.ai, Apache-2.0, commercial-OK) — SCRFD
 #       detector + ArcFace ResNet100 512-d embedder, fetched BY DEFAULT
 #       (detector -> scrfd.onnx, embedder -> auraface.onnx). Override
@@ -39,31 +37,37 @@ dl() {
     return 0
   fi
   echo "fetching: $out"
+  # Download aside, then rename: an interrupted download must not look complete.
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$url" -o "$DIR/$out"
+    curl -fsSL "$url" -o "$DIR/$out.part"
   else
-    wget -qO "$DIR/$out" "$url"
+    wget -qO "$DIR/$out.part" "$url"
   fi
+  mv "$DIR/$out.part" "$DIR/$out"
 }
 
-OCR_DET_URL="${OCR_DET_URL:-https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.rten}"
-OCR_REC_URL="${OCR_REC_URL:-https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.rten}"
+OCR_DET_URL="${OCR_DET_URL:-https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx}"
+OCR_REC_URL="${OCR_REC_URL:-https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx}"
 
 # FACE models — the full AuraFace pack (fal.ai, Apache-2.0, commercial-OK):
 # SCRFD detector + ArcFace ResNet100 512-d embedder, both ONNX on Hugging Face.
 FACE_DET_URL="${FACE_DET_URL:-https://huggingface.co/fal/AuraFace-v1/resolve/main/scrfd_10g_bnkps.onnx}"
 FACE_REC_URL="${FACE_REC_URL:-https://huggingface.co/fal/AuraFace-v1/resolve/main/glintr100.onnx}"
 
-# OCR + FACE models have stable public mirrors — fetch them by default.
-dl "$OCR_DET_URL" "${PHOTON_OCR_DETECTION_MODEL:-text-detection.rten}"
-dl "$OCR_REC_URL" "${PHOTON_OCR_RECOGNITION_MODEL:-text-recognition.rten}"
+SIGLIP2_REPO="https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX/resolve/main"
+CLIP_IMAGE_URL="${CLIP_IMAGE_URL:-$SIGLIP2_REPO/onnx/vision_model_q4f16.onnx}"
+CLIP_TEXT_URL="${CLIP_TEXT_URL:-$SIGLIP2_REPO/onnx/text_model_q4f16.onnx}"
+CLIP_TOKENIZER_URL="${CLIP_TOKENIZER_URL:-$SIGLIP2_REPO/tokenizer.json}"
+
+# These models have stable public mirrors — fetch them by default.
+dl "$OCR_DET_URL" "${PHOTON_OCR_DETECTION_MODEL:-text-detection.onnx}"
+dl "$OCR_REC_URL" "${PHOTON_OCR_RECOGNITION_MODEL:-text-recognition.onnx}"
 dl "$FACE_DET_URL" "${PHOTON_FACE_DETECTION_MODEL:-scrfd.onnx}"
 dl "$FACE_REC_URL" "${PHOTON_FACE_RECOGNITION_MODEL:-auraface.onnx}"
 
-# CLIP ONNX exports vary by source/license; set the *_URL envs (to a source you
-# are licensed to use) to enable. No default URL is shipped for CLIP.
-[ -n "${CLIP_IMAGE_URL:-}" ] && dl "$CLIP_IMAGE_URL" "${PHOTON_CLIP_IMAGE_MODEL:-clip_image.onnx}" || true
-[ -n "${CLIP_TEXT_URL:-}" ]  && dl "$CLIP_TEXT_URL"  "${PHOTON_CLIP_TEXT_MODEL:-clip_text.onnx}"   || true
+dl "$CLIP_IMAGE_URL" "${PHOTON_CLIP_IMAGE_MODEL:-siglip2_image.onnx}"
+dl "$CLIP_TEXT_URL" "${PHOTON_CLIP_TEXT_MODEL:-siglip2_text.onnx}"
+dl "$CLIP_TOKENIZER_URL" "${PHOTON_CLIP_TOKENIZER:-siglip2_tokenizer.json}"
 
 # INPAINT (magic eraser) — a LaMa-style ONNX model. Inputs (in order): image
 # [1,3,H,W] in [0,1] + mask [1,1,H,W] in {0,1}; output [1,3,H,W]; H/W multiple of 8.

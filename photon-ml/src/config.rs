@@ -16,12 +16,14 @@ const DEFAULT_MODELS_DIR: &str = "/models";
 pub struct Config {
     pub models_dir: PathBuf,
 
-    /// Human-readable CLIP model name reported by `/health` (e.g. `ViT-B-32`).
+    /// Human-readable CLIP model name reported by `/health` (e.g. `siglip2-base-patch16-256`).
     pub clip_model_name: String,
     /// CLIP image encoder ONNX file name (under `models_dir`).
     pub clip_image_file: String,
     /// CLIP text encoder ONNX file name (under `models_dir`).
     pub clip_text_file: String,
+    /// `tokenizer.json` that goes with the text encoder (under `models_dir`).
+    pub clip_tokenizer_file: String,
 
     /// OCR recognition languages reported by `/health` (informational; the ocrs
     /// default models are language-agnostic Latin-script).
@@ -61,9 +63,10 @@ impl Config {
     pub fn from_env() -> Self {
         let models_dir = PathBuf::from(env_or("PHOTON_ML_MODELS_DIR", DEFAULT_MODELS_DIR));
 
-        let clip_model_name = env_or("PHOTON_CLIP_MODEL", "ViT-B-32");
-        let clip_image_file = env_or("PHOTON_CLIP_IMAGE_MODEL", "clip_image.onnx");
-        let clip_text_file = env_or("PHOTON_CLIP_TEXT_MODEL", "clip_text.onnx");
+        let clip_model_name = env_or("PHOTON_CLIP_MODEL", "siglip2-base-patch16-256");
+        let clip_image_file = env_or("PHOTON_CLIP_IMAGE_MODEL", "siglip2_image.onnx");
+        let clip_text_file = env_or("PHOTON_CLIP_TEXT_MODEL", "siglip2_text.onnx");
+        let clip_tokenizer_file = env_or("PHOTON_CLIP_TOKENIZER", "siglip2_tokenizer.json");
 
         let ocr_langs = env_or("PHOTON_OCR_LANGS", "en,fr")
             .split(',')
@@ -75,8 +78,8 @@ impl Config {
         } else {
             ocr_langs
         };
-        let ocr_detection_file = env_or("PHOTON_OCR_DETECTION_MODEL", "text-detection.rten");
-        let ocr_recognition_file = env_or("PHOTON_OCR_RECOGNITION_MODEL", "text-recognition.rten");
+        let ocr_detection_file = env_or("PHOTON_OCR_DETECTION_MODEL", "text-detection.onnx");
+        let ocr_recognition_file = env_or("PHOTON_OCR_RECOGNITION_MODEL", "text-recognition.onnx");
 
         // AuraFace pack (fal.ai, Apache-2.0, commercial-OK): SCRFD detector +
         // ArcFace ResNet100 embedder. Overridable for a different pack.
@@ -97,6 +100,7 @@ impl Config {
             clip_model_name,
             clip_image_file,
             clip_text_file,
+            clip_tokenizer_file,
             ocr_langs,
             ocr_detection_file,
             ocr_recognition_file,

@@ -34,6 +34,7 @@ impl AppState {
         let clip = match Clip::try_load(
             &config.model_path(&config.clip_image_file),
             &config.model_path(&config.clip_text_file),
+            &config.model_path(&config.clip_tokenizer_file),
         ) {
             Ok(Some(c)) => {
                 tracing::info!(dim = c.dim, "CLIP encoders loaded");
@@ -43,6 +44,7 @@ impl AppState {
                 tracing::warn!(
                     image = %config.model_path(&config.clip_image_file).display(),
                     text = %config.model_path(&config.clip_text_file).display(),
+                    tokenizer = %config.model_path(&config.clip_tokenizer_file).display(),
                     "CLIP model files absent — /embed/* will return 503"
                 );
                 None
