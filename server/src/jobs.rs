@@ -398,35 +398,33 @@ impl TaskHandler for PluginJob {
     }
 }
 
-/// Durable PER-PHOTO face detection, enqueued right after a single-file upload
-/// (`handlers::upload_file`). Runs the sidecar detector on exactly ONE freshly
-/// imported photo, then re-clusters that owner's People. Durable (survives a
+/// Durable PER-PHOTO recognition (smart search, text, faces), enqueued right after a single-file upload
+/// (`handlers::upload_file`). Handles exactly ONE freshly imported photo. Durable (survives a
 /// restart) + retried on failure, unlike the previous fire-and-forget
 /// `tokio::spawn`. A no-op when ML is disabled or the photo vanished. NOT recorded
 /// in the JobRun history — it's a high-frequency per-upload task, not a sweep.
 #[derive(Serialize, Deserialize)]
-pub struct DetectFaces {
+pub struct RecognizePhoto {
     pub photo_id: String,
     pub owner_id: String,
 }
-impl TaskHandler for DetectFaces {
+impl TaskHandler for RecognizePhoto {
+    // Named when it only detected faces; kept for the jobs already queued.
     const IDENTIFIER: &'static str = "detect_faces";
     async fn run(self, ctx: WorkerContext) -> impl IntoTaskHandlerResult {
-        detect_faces_for(&shared(&ctx), &self.photo_id).await;
+        recognize_photo(&shared(&ctx), &self.photo_id).await;
         Ok::<(), String>(())
     }
 }
 
-/// Detect faces on a single photo + re-cluster its owner. Shared by the durable
-/// [`DetectFaces`] task and the inline fallback (when there's no worker queue).
-/// Loads a fresh DB snapshot, runs detection, and persists the rebuilt clusters.
-pub async fn detect_faces_for(st: &Shared, photo_id: &str) {
+/// Run the recognition steps on a single photo. Shared by the durable
+/// [`RecognizePhoto`] task and the inline fallback (when there's no worker queue).
+pub async fn recognize_photo(st: &Shared, photo_id: &str) {
     let Some(mut snap) = crate::handlers::request_snapshot(st).await else { return };
     if snap.ml.is_none() {
         return;
     }
-    let scanned = snap.detect_faces(&[photo_id.to_string()]).await;
-    snap.store_detected_faces(scanned).await;
+    snap.recognize_photos(&[photo_id.to_string()]).await;
 }
 
 /// Generic durable runner for an ON-DEMAND named job triggered from the admin
@@ -496,7 +494,7 @@ pub async fn start_worker(state: Shared, database_url: &str) -> Result<WorkerUti
         .define_job::<S3Backup>()
         .define_job::<AiAnalysis>()
         .define_job::<DetectDuplicates>()
-        .define_job::<DetectFaces>()
+        .define_job::<RecognizePhoto>()
         .define_job::<MaintenanceJob>()
         .define_job::<PluginJob>()
         // Set an explicit (empty) payload on each cron so jobs are enqueued with a

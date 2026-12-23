@@ -2209,10 +2209,10 @@ impl AppState {
             None => return, // ML disabled (offline): nothing to do, no network.
         };
         for id in ids {
-            let Some((bytes, _ct)) = self.thumbs.get(id) else {
+            let Some((bytes, _ct)) = self.load_thumb(id).await else {
                 continue; // no thumbnail to embed
             };
-            if let Some(embedding) = client.embed_image(bytes.clone()).await {
+            if let Some(embedding) = client.embed_image(bytes).await {
                 if let Some(p) = self.photos.get_mut(id) {
                     p.clip_embedding = Some(embedding);
                 }
@@ -3360,39 +3360,42 @@ impl AppState {
         });
     }
 
-    /// IMPORT PHASE 5 — FINALIZE (async). Embed thumbnails (CLIP; no-op offline),
-    /// push thumbnails to the storage backend, add created photos to the target
-    /// album, and write-through-persist. Run once after the per-photo phases.
-    pub async fn import_phase_finalize(&mut self, batch_id: &str, created_ids: &[String]) {
-        let album_id = self.imports.get(batch_id).and_then(|b| b.album_id.clone());
-        // ML enrichment is gated by the admin feature flags (Settings → Machine
-        // learning). Disabling a flag actually SKIPS that step of the pipeline.
+    /// Run the recognition steps the admin left on (Settings → Machine learning) over
+    /// new photos, and store what each one finds. Does nothing when ML is disabled.
+    pub async fn recognize_photos(&mut self, ids: &[String]) {
         let feat = self.storage.features.clone();
-        // CONTEXT RECOGNITION (CLIP): embed the freshly-created photos' thumbs.
+        // CONTEXT RECOGNITION (CLIP): the vector smart search compares.
         if feat.clip {
-            self.embed_photos(created_ids).await;
-            for id in created_ids {
-                // Nothing to store when ML is off or the embedding failed.
+            self.embed_photos(ids).await;
+            for id in ids {
+                // Nothing to store when the embedding failed.
                 if self.photos.get(id).is_some_and(|p| p.clip_embedding.is_some()) {
                     self.persist_photo_part(id, PhotoPart::Embedding).await;
                 }
             }
         }
-        // OCR: extract text from the photos and fill `ocr_text`. No-op offline.
+        // OCR: the text of the photos, for keyword search.
         if feat.ocr {
-            self.ocr_photos(created_ids).await;
-            for id in created_ids {
+            self.ocr_photos(ids).await;
+            for id in ids {
                 if self.photos.get(id).is_some_and(|p| p.ocr_text.is_some()) {
                     self.persist_photo_part(id, PhotoPart::Ocr).await;
                 }
             }
         }
-        // FACE RECOGNITION: detect faces and incrementally cluster the owner's
-        // faces into People. No-op offline. The full re-cluster also runs in the daily job.
+        // FACE RECOGNITION: detect faces and cluster the owner's faces into People.
         if feat.faces {
-            let scanned = self.detect_faces(created_ids).await;
+            let scanned = self.detect_faces(ids).await;
             self.store_detected_faces(scanned).await;
         }
+    }
+
+    /// IMPORT PHASE 5 — FINALIZE (async). Embed thumbnails (CLIP; no-op offline),
+    /// push thumbnails to the storage backend, add created photos to the target
+    /// album, and write-through-persist. Run once after the per-photo phases.
+    pub async fn import_phase_finalize(&mut self, batch_id: &str, created_ids: &[String]) {
+        let album_id = self.imports.get(batch_id).and_then(|b| b.album_id.clone());
+        self.recognize_photos(created_ids).await;
         // Best-effort: push thumbnails to the configured storage backend, except
         // for a photo edited since: its stored thumbnail already shows the edit.
         let mut unedited = Vec::with_capacity(created_ids.len());
