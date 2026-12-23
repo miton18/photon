@@ -6102,6 +6102,31 @@ mod pg_tests {
         h
     }
 
+    /// A member of a group an album is shared with may read its photos, but not
+    /// change them; someone outside the group may do neither.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn group_share_grants_photo_reads(pool: PgPool) {
+        use axum::http::Method;
+        let st = instance(pool.clone(), true).await;
+        let p = Persistence::from_pool(pool);
+        // Demo: dave shares alb_work with grp_work. Make bob its only other member.
+        let mut group = p.get_group("grp_work").await.unwrap().unwrap();
+        group.member_ids = vec!["usr_dave".into(), "usr_bob".into()];
+        p.upsert_group(&group).await.unwrap();
+        let photo = p.get_album("alb_work").await.unwrap().unwrap().photo_ids[0].clone();
+        assert_eq!(p.get_photo(&photo).await.unwrap().unwrap().owner_id, "usr_dave");
+
+        let cfg = st.read().await.storage_ctx();
+        let path = format!("/api/photos/{photo}/render");
+        let authz = |who: &'static str, m: Method| {
+            let (p, cfg, path) = (&p, &cfg, &path);
+            async move { crate::auth::authorize(p, cfg, who, false, &m, path).await }
+        };
+        assert_eq!(authz("usr_bob", Method::GET).await, Ok(()));
+        assert_eq!(authz("usr_bob", Method::PATCH).await, Err(StatusCode::FORBIDDEN));
+        assert_eq!(authz("usr_carol", Method::GET).await, Err(StatusCode::FORBIDDEN));
+    }
+
     /// A user created on instance A is immediately readable on instance B — the
     /// write lands in Postgres and B reads it straight back. No in-memory sync.
     #[sqlx::test(migrations = "./migrations")]
