@@ -504,7 +504,7 @@ fn hex(bytes: &[u8]) -> String {
 /// OS RNG ever fails (extremely unlikely), we panic rather than emit a weak token.
 pub fn random_hex(n_bytes: usize) -> String {
     let mut buf = vec![0u8; n_bytes];
-    getrandom::getrandom(&mut buf).expect("OS CSPRNG (getrandom) must be available");
+    getrandom::fill(&mut buf).expect("OS CSPRNG (getrandom) must be available");
     hex(&buf)
 }
 

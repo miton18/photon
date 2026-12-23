@@ -22,8 +22,8 @@ runs exactly as before (offline).
 
 | Capability | Library | Runtime | Models |
 |------------|---------|---------|--------|
-| CLIP image/text embeddings | [`ort`](https://crates.io/crates/ort) 2.0.0-rc.10 (ONNX Runtime), [`instant-clip-tokenizer`](https://crates.io/crates/instant-clip-tokenizer) | ONNX Runtime (bundled) | CLIP image + text encoder ONNX |
-| OCR | [`ocrs`](https://crates.io/crates/ocrs) 0.12 (+ [`rten`](https://crates.io/crates/rten) 0.24) | rten (pure Rust) | ocrs detection + recognition `.rten` |
+| CLIP image/text embeddings | [`ort`](https://crates.io/crates/ort) 2.0.0-rc.15 (ONNX Runtime), [`instant-clip-tokenizer`](https://crates.io/crates/instant-clip-tokenizer) | ONNX Runtime (bundled) | CLIP image + text encoder ONNX |
+| OCR | [`ocrs`](https://crates.io/crates/ocrs) 0.14 (+ [`rten`](https://crates.io/crates/rten) 0.28) | rten (pure Rust) | ocrs detection + recognition `.rten` |
 | Faces | [`ort`](https://crates.io/crates/ort) (AuraFace: SCRFD + ArcFace) | ONNX Runtime (bundled) | AuraFace pack (Apache-2.0) ONNX |
 
 ONNX Runtime is fetched and **statically bundled into the binary** at build time

@@ -13,7 +13,7 @@ path = "src/main.rs"
 # HTTP server (matches the rest of the project; the server uses axum 0.8 too).
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
-tower-http = { version = "0.6", features = ["trace", "limit"] }
+tower-http = { version = "0.7", features = ["trace", "limit"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -26,16 +26,17 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # ONNX Runtime bindings (v2). `download-binaries` fetches the onnxruntime shared
 # library at build time so no system lib is required; `ndarray` enables ndarray
 # interop used when building input tensors.
-ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
     "std",
     "download-binaries",
+    "tls-rustls",
     "ndarray",
 ] }
-ndarray = "0.16"
+ndarray = "0.17"
 
 # Pure-Rust OCR (its own ONNX runtime, `rten`, independent of ort).
-ocrs = "0.12"
-rten = "0.24"
+ocrs = "0.14"
+rten = "0.28"
 
 # CLIP text tokenizer (BPE, ships the CLIP vocab/merges).
 instant-clip-tokenizer = "0.1"

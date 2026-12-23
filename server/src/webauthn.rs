@@ -331,7 +331,7 @@ pub async fn login_finish(
 
     // The credential carries the WebAuthn user handle — resolve it to our user
     // and that user's stored credentials.
-    let (uid, _cred_id) = match wan.identify_discoverable_authentication(&body.credential) {
+    let (uid, cred_id) = match wan.identify_discoverable_authentication(&body.credential) {
         Ok(v) => v,
         Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
     };
@@ -342,9 +342,11 @@ pub async fn login_finish(
     let user_id = rows[0].0.clone();
     let mut stored: Vec<Passkey> =
         rows.into_iter().filter_map(|(_, v)| serde_json::from_value(v).ok()).collect();
-    let disco: Vec<DiscoverableKey> = stored.iter().map(DiscoverableKey::from).collect();
+    let Some(used) = stored.iter().find(|pk| pk.cred_id().as_slice() == cred_id) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
 
-    let result = match wan.finish_discoverable_authentication(&body.credential, auth_state, &disco) {
+    let result = match wan.finish_discoverable_authentication_v2(&body.credential, auth_state, used) {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("passkey login finish failed: {e}");
@@ -382,7 +384,7 @@ fn random_uuid() -> Uuid {
     let mut bytes = [0u8; 16];
     // OS CSPRNG (same primitive as session tokens). Fall back to a hash of a fresh
     // token if getrandom ever fails (never expected).
-    if getrandom::getrandom(&mut bytes).is_err() {
+    if getrandom::fill(&mut bytes).is_err() {
         let h = crate::state::random_hex(16);
         for (i, b) in h.as_bytes().iter().take(16).enumerate() {
             bytes[i] = *b;

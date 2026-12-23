@@ -22,8 +22,10 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use image::imageops::FilterType;
-use ort::session::{builder::GraphOptimizationLevel, Session};
+use ort::session::Session;
 use ort::value::Tensor;
+
+use crate::onnx::open_session;
 
 /// Encoder input side (SAM uses 1024; MobileSAM/EfficientSAM also 1024).
 const ENC_SIZE: u32 = 1024;
@@ -34,18 +36,6 @@ const STD: [f32; 3] = [58.395, 57.12, 57.375];
 pub struct Segment {
     encoder: Mutex<Session>,
     decoder: Mutex<Session>,
-}
-
-fn open_session(path: &Path) -> Result<Session> {
-    Session::builder()?
-        .with_optimization_level(GraphOptimizationLevel::Level3)?
-        .with_intra_threads(
-            std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1),
-        )?
-        .commit_from_file(path)
-        .with_context(|| format!("loading segmentation model {}", path.display()))
 }
 
 impl Segment {

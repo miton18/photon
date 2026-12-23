@@ -18,6 +18,7 @@ mod config;
 mod faces;
 mod inpaint;
 mod ocr;
+mod onnx;
 mod segment;
 mod state;
 
@@ -51,7 +52,7 @@ async fn main() {
 
     // Initialize the ONNX Runtime environment once. Failure here is fatal because
     // nothing ML-related can work without it; it does NOT require model files.
-    if let Err(e) = ort::init().with_name("photon-ml").commit() {
+    if let Err(e) = onnx::init() {
         tracing::error!("failed to initialize ONNX Runtime: {e:#}");
     }
 

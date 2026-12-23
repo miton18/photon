@@ -189,7 +189,8 @@ fn verify_oidc(cfg: &OidcConfig, token: &str) -> Result<Claims, String> {
 
     if let Some(secret) = &cfg.hs256_secret {
         validation = Validation::new(Algorithm::HS256);
-        key = DecodingKey::from_secret(secret.as_bytes());
+        key = DecodingKey::from_secret(secret.as_bytes())
+            .map_err(|e| format!("OIDC_HS256_SECRET invalid: {e}"))?;
     } else if let Some(jwks) = &cfg.jwks_json {
         // Static JWKS path: pick the JWK matching the token's `kid` (or the
         // first one) and build a DecodingKey from it.
@@ -1961,7 +1962,7 @@ mod tests {
         let token = encode(
             &Header::default(),
             &C { iss: "https://issuer.test", aud: "photon", email: "alice@photon.app", exp },
-            &EncodingKey::from_secret(b"test-secret"),
+            &EncodingKey::from_secret(b"test-secret").unwrap(),
         ).unwrap();
 
         let st = shared();
@@ -1999,7 +2000,7 @@ mod tests {
         let token = encode(
             &Header::default(),
             &C { iss: "https://issuer.test", aud: "photon", email: "alice@photon.app", exp },
-            &EncodingKey::from_secret(b"wrong-secret"),
+            &EncodingKey::from_secret(b"wrong-secret").unwrap(),
         ).unwrap();
         let st = shared();
         let resp = call_auth(&st, auth_headers(&token), json!({

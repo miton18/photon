@@ -172,7 +172,7 @@ pub fn play_args() -> String {
 /// best-effort partial list (empty when nothing is found / offline). Never panics.
 pub async fn discover(timeout: Duration) -> Vec<DlnaDevice> {
     let search = SearchTarget::URN(MEDIA_RENDERER);
-    let stream = match rupnp::discover(&search, timeout).await {
+    let stream = match rupnp::discover(&search, timeout, None).await {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("DLNA discovery failed to start: {e}");

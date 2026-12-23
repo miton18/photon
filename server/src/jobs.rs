@@ -479,8 +479,8 @@ pub async fn start_worker(state: Shared, database_url: &str) -> Result<WorkerUti
     };
 
     let mut opts = WorkerOptions::default()
-        // Use the URL (graphile_worker is on sqlx 0.9; the app is on 0.8, so we
-        // can't hand it our pool) — it opens its own small pool to the same DB.
+        // Hand it the URL rather than our pool: it opens its own small pool to the
+        // same DB, so background jobs never starve request handlers of connections.
         .database_url(database_url)
         .schema(SCHEMA)
         .concurrency(4)
