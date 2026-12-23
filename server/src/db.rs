@@ -255,7 +255,7 @@ impl Persistence {
         // CONTEXT RECOGNITION (CLIP): the embedding is stored as a portable
         // `float8[]` column (`clip_embedding`) that maps cleanly to/from
         // `Vec<f32>` via sqlx's runtime API without the `pgvector` crate. The
-        // companion `vector(768)` column + ivfflat index (see migration 0002) is
+        // companion `vector(768)` column + ivfflat index (see migration 0003) is
         // the production ANN index; this `float8[]` is the source of truth the
         // server reads back. `f32 -> f64` widening is lossless.
         sqlx::query(
