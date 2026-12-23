@@ -89,8 +89,20 @@ cargo run          # http://0.0.0.0:3000  — GET /api/health
 # optional Postgres: DATABASE_URL=postgres://user:pass@localhost/photon cargo run
 ```
 
-Seed demo logins (password = first name): **alice/alice**, **bob/bob**,
-carol/carol, dave/dave. Alice is the admin. Her demo vault PIN is `1234`.
+On an empty database the server creates one administrator:
+
+| Variable | Default |
+| --- | --- |
+| `PHOTON_ADMIN_EMAIL` | `admin@localhost` |
+| `PHOTON_ADMIN_PASSWORD` | a random password, printed **once** on the server's output |
+
+Choose `PHOTON_PASSWORD_SALT` before the first start as well: it is mixed into every
+password hash, so changing it later invalidates all of them.
+
+**Demo library.** `PHOTON_DEMO=1` seeds an empty database with sample data instead.
+Its passwords are public (password = first name): **alice/alice**, **bob/bob**,
+carol/carol, dave/dave. Alice is the admin; her vault PIN is `1234`. Never expose a
+server started this way.
 
 #### MCP server (agent access)
 

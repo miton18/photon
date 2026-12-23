@@ -34,6 +34,12 @@ services:
       DATABASE_URL: postgres://photon:photon@db:5432/photon
       RUST_LOG: info,tower_http=debug
       PHOTON_DATA_DIR: /data
+      # First start on an empty database: the administrator to create. Without a
+      # password, a random one is printed once (`docker compose logs server`).
+      PHOTON_ADMIN_EMAIL: ${PHOTON_ADMIN_EMAIL:-}
+      PHOTON_ADMIN_PASSWORD: ${PHOTON_ADMIN_PASSWORD:-}
+      # Set to 1 to seed the sample library instead. Its passwords are PUBLIC.
+      PHOTON_DEMO: ${PHOTON_DEMO:-}
       # SUBPROCESS PLUGINS: the image bakes the example plugin binaries here. The
       # server launches them on startup (jobs/routes/editor ops). Unset to disable.
       PHOTON_PLUGINS_DIR: /plugins

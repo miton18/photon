@@ -59,7 +59,8 @@ curl -s localhost:3000/mcp -H 'content-type: application/json' -d '{
 }'
 ```
 
-`tools/call` (search Alice's library) with a demo session token:
+`tools/call` (search Alice's library) with a session token, on a server started with
+`PHOTON_DEMO=1`:
 
 ```bash
 # 1. Get a session token from the normal login flow.

@@ -1,5 +1,6 @@
 mod analyze;
 mod auth;
+mod bootstrap;
 mod db;
 mod jobs;
 mod dlna;
@@ -113,7 +114,7 @@ async fn main() {
         .init();
 
     // ---- Build initial state, honoring env config ----
-    let mut initial = state::seed();
+    let mut initial = state::empty(state::DEV_PASSWORD_SECRET.to_vec());
 
     // argon2id server-wide secret key for PASSWORDS and vault PINs (env
     // PHOTON_PASSWORD_SALT). A documented dev default is used when unset (insecure
@@ -190,13 +191,11 @@ async fn main() {
     };
     match db::Persistence::connect(&database_url).await {
         Ok(p) => {
-            let empty = p.is_empty().await.unwrap_or(true);
-            initial.persistence = Some(p);
-            if empty {
-                tracing::info!("postgres: empty DB, persisting seed");
-                initial.persist_seed().await;
-            } else {
-                tracing::info!("postgres: existing DB");
+            initial.persistence = Some(p.clone());
+            let config = bootstrap::Config::from_env();
+            if let Err(e) = bootstrap::run(&p, &initial.password_secret, config).await {
+                tracing::error!("initial accounts could not be set up: {e}");
+                std::process::exit(1);
             }
             tracing::info!("persistence: postgres (source of truth, per-request transactions)");
         }

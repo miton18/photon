@@ -29,7 +29,7 @@ cargo run --release
 ```
 
 Then point it at your server (default `http://localhost:3000`) and sign in
-(demo: `alice` / `alice`).
+(with a `PHOTON_DEMO=1` server: `alice` / `alice`).
 
 ## Install into GNOME (app grid + icon)
 

@@ -3693,8 +3693,51 @@ impl AppState {
     }
 }
 
-/// Build the seeded demo state.
+/// The demo users: `(id, name, email)`. Each one's password is its
+/// first name lowercased, so they only ever exist when the demo is asked for.
+const DEMO_USERS: [(&str, &str, &str); 4] = [
+    ("usr_alice", "Alice", "alice@photon.app"),
+    ("usr_bob", "Bob", "bob@photon.app"),
+    ("usr_carol", "Carol", "carol@photon.app"),
+    ("usr_dave", "Dave", "dave@photon.app"),
+];
+
+/// Emails of the demo accounts in `users` that still accept their publicly known
+/// password. Used at startup to warn about databases seeded before the demo
+/// became opt-in.
+pub fn exposed_demo_accounts(users: &[User], secret: &[u8]) -> Vec<String> {
+    users
+        .iter()
+        .filter(|u| !u.disabled)
+        .filter(|u| {
+            DEMO_USERS
+                .iter()
+                .any(|(id, name, ..)| *id == u.id && u.verify_password(secret, &name.to_lowercase()))
+        })
+        .map(|u| u.email.clone())
+        .collect()
+}
+
+/// The startup state: no domain data (Postgres holds it), only runtime config.
+pub fn empty(password_secret: Vec<u8>) -> AppState {
+    AppState {
+        jobs: default_jobs(),
+        password_secret,
+        data_dir: DEFAULT_DATA_DIR.to_string(),
+        counter: AtomicU64::new(1),
+        ..AppState::default()
+    }
+}
+
+/// The demo state hashed with the dev-default secret.
+#[cfg(test)]
 pub fn seed() -> AppState {
+    seed_demo(DEV_PASSWORD_SECRET)
+}
+
+/// Build the seeded demo state. `secret` must be the server's own password
+/// secret, or the demo logins would not verify.
+pub fn seed_demo(secret: &[u8]) -> AppState {
     let mut users = HashMap::new();
     let mut groups = HashMap::new();
     let mut photos = HashMap::new();
@@ -3702,16 +3745,10 @@ pub fn seed() -> AppState {
     let mut prefs = HashMap::new();
 
     // ---- Users ----
-    let user_data = [
-        ("usr_alice", "Alice", "alice@photon.app", 12),
-        ("usr_bob", "Bob", "bob@photon.app", 33),
-        ("usr_carol", "Carol", "carol@photon.app", 45),
-        ("usr_dave", "Dave", "dave@photon.app", 8),
-    ];
-    for (id, name, email, img) in user_data {
+    for (id, name, email) in DEMO_USERS {
         // DEMO LOGINS for testing: each seed user's password is their first name
         // lowercased — alice/"alice", bob/"bob", carol/"carol", dave/"dave".
-        // Hashed with argon2id (dev-default server secret + a per-user fixed
+        // Hashed with argon2id (server secret + a per-user fixed
         // pepper so the seeded hash is reproducible); the plaintext is never
         // stored. Alice is the admin.
         let pepper = format!("photon-demo-pepper-{id}");
@@ -3720,7 +3757,7 @@ pub fn seed() -> AppState {
             id: id.to_string(),
             name: name.to_string(),
             email: email.to_string(),
-            avatar_url: format!("https://i.pravatar.cc/64?img={img}"),
+            avatar_url: String::new(),
             password_hash: None,
             salt: String::new(),
             pepper: String::new(),
@@ -3732,7 +3769,7 @@ pub fn seed() -> AppState {
             partners: Vec::new(),
             totp_secret: None,
         };
-        user.set_password(DEV_PASSWORD_SECRET, pepper, &password);
+        user.set_password(secret, pepper, &password);
         users.insert(id.to_string(), user);
     }
 
@@ -4026,7 +4063,7 @@ pub fn seed() -> AppState {
             salt: "photon-demo-salt".to_string(),
             photo_ids: alice_photos,
         };
-        vault.set_pin(DEV_PASSWORD_SECRET, "1234");
+        vault.set_pin(secret, "1234");
         vaults.insert("usr_alice".to_string(), vault);
     }
 
@@ -4044,7 +4081,7 @@ pub fn seed() -> AppState {
         jobs: default_jobs(),
         thumbs: HashMap::new(),
         originals: HashMap::new(),
-        password_secret: DEV_PASSWORD_SECRET.to_vec(),
+        password_secret: secret.to_vec(),
         data_dir: DEFAULT_DATA_DIR.to_string(),
         persistence: None,
         sessions: HashMap::new(),
