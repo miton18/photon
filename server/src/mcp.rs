@@ -26,6 +26,7 @@
 use axum::{Json, extract::State, http::HeaderMap, http::header};
 use serde_json::{Value, json};
 
+use crate::db::PhotoPart;
 use crate::handlers::Shared;
 use crate::state::AppState;
 
@@ -722,7 +723,7 @@ pub fn tools() -> Vec<Tool> {
                 }
                 photo.overrides = next;
                 let view = photo.effective();
-                st.persist_photo(&id).await;
+                st.persist_photo_part(&id, PhotoPart::Overrides).await;
                 to_value(&view)
             }),
         },
@@ -736,7 +737,7 @@ pub fn tools() -> Vec<Tool> {
                 let p = st.photos.get_mut(&id).ok_or("photo not found")?;
                 p.deleted_at = Some(crate::state::now_rfc3339());
                 let view = p.effective();
-                st.persist_photo(&id).await;
+                st.persist_photo_part(&id, PhotoPart::DeletedAt).await;
                 to_value(&view)
             }),
         },
@@ -750,7 +751,7 @@ pub fn tools() -> Vec<Tool> {
                 let p = st.photos.get_mut(&id).ok_or("photo not found")?;
                 p.deleted_at = None;
                 let view = p.effective();
-                st.persist_photo(&id).await;
+                st.persist_photo_part(&id, PhotoPart::DeletedAt).await;
                 to_value(&view)
             }),
         },
@@ -764,7 +765,7 @@ pub fn tools() -> Vec<Tool> {
                 let p = st.photos.get_mut(&id).ok_or("photo not found")?;
                 p.archived = true;
                 let view = p.effective();
-                st.persist_photo(&id).await;
+                st.persist_photo_part(&id, PhotoPart::Archived).await;
                 to_value(&view)
             }),
         },
@@ -778,7 +779,7 @@ pub fn tools() -> Vec<Tool> {
                 let p = st.photos.get_mut(&id).ok_or("photo not found")?;
                 p.archived = false;
                 let view = p.effective();
-                st.persist_photo(&id).await;
+                st.persist_photo_part(&id, PhotoPart::Archived).await;
                 to_value(&view)
             }),
         },
@@ -836,7 +837,7 @@ pub fn tools() -> Vec<Tool> {
                 let mut st = st.write().await;
                 if !st.analyze_photo(&id) { return Err("photo not found".into()); }
                 let view = st.photos.get(&id).map(|p| p.effective()).ok_or("photo not found")?;
-                st.persist_photo(&id).await;
+                st.persist_photo_part(&id, PhotoPart::Analysis).await;
                 to_value(&view)
             }),
         },
@@ -871,7 +872,7 @@ pub fn tools() -> Vec<Tool> {
                 st.persist_faces(&owner).await;
                 let photo_ids: Vec<String> = st.photos.values()
                     .filter(|p| p.owner_id == owner).map(|p| p.id.clone()).collect();
-                for pid in photo_ids { st.persist_photo(&pid).await; }
+                for pid in photo_ids { st.persist_photo_part(&pid, PhotoPart::People).await; }
                 Ok(json!({ "ok": true }))
             }),
         },
@@ -1015,7 +1016,7 @@ pub fn tools() -> Vec<Tool> {
                 }
                 let views: Vec<_> = ids.iter().filter_map(|id| st.photos.get(id).map(|p| p.effective())).collect();
                 for id in &ids { st.persist_photo(id).await; }
-                if let Some(al) = &album_id { st.persist_album(al).await; }
+                if let Some(al) = &album_id { st.persist_album_additions(al, &ids).await; }
                 to_value(&views)
             }),
         },
@@ -1475,11 +1476,6 @@ pub fn tools() -> Vec<Tool> {
                 let mut st = st.write().await;
                 let count = st.run_backup().await.map_err(|e| format!("backup failed: {e}"))?;
                 let last = st.storage.backup.last_backup_at.clone();
-                if count > 0 && st.is_persistent() {
-                    st.persist_storage().await;
-                    let ids: Vec<String> = st.photos.values().filter(|p| p.backed_up).map(|p| p.id.clone()).collect();
-                    for id in &ids { st.persist_photo(id).await; }
-                }
                 Ok(json!({ "count": count, "last_backup_at": last }))
             }),
         },

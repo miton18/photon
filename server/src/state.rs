@@ -7,6 +7,7 @@ use time::format_description::well_known::Rfc3339;
 use serde::Serialize;
 
 use crate::analyze::{Analyzer, HeuristicAnalyzer};
+use crate::db::PhotoPart;
 use crate::extract::{ExifExtractor, MetadataExtractor};
 use crate::mailer::{Notification, SmtpNotification, StdoutNotification};
 use crate::models::{
@@ -844,11 +845,6 @@ impl AppState {
     // every helper is a cheap no-op, so the in-memory path is unchanged. Errors
     // are logged and swallowed — persistence must never fail a request.
 
-    /// True in Postgres mode; false in the default in-memory mode.
-    pub fn is_persistent(&self) -> bool {
-        self.persistence.is_some()
-    }
-
     pub async fn persist_user(&self, id: &str) {
         if let (Some(p), Some(u)) = (&self.persistence, self.users.get(id)) {
             if let Err(e) = p.upsert_user(u).await {
@@ -881,10 +877,30 @@ impl AppState {
         }
     }
 
+    /// Write a photo this state just CREATED. To store a change to an existing
+    /// photo, use [`Self::persist_photo_part`]: `self` may hold an outdated copy.
     pub async fn persist_photo(&self, id: &str) {
         if let (Some(p), Some(ph)) = (&self.persistence, self.photos.get(id)) {
             if let Err(e) = p.upsert_photo(ph).await {
                 tracing::warn!("persist_photo({id}) failed: {e}");
+            }
+        }
+    }
+
+    /// Write only the columns `part` covers (see [`crate::db::Persistence::update_photo`]).
+    pub async fn persist_photo_part(&self, id: &str, part: PhotoPart) {
+        if let (Some(p), Some(ph)) = (&self.persistence, self.photos.get(id)) {
+            if let Err(e) = p.update_photo(ph, part).await {
+                tracing::warn!("persist_photo_part({id}, {part:?}) failed: {e}");
+            }
+        }
+    }
+
+    /// Write what a file joining the existing photo `id` changed.
+    pub async fn persist_photo_files(&self, id: &str) {
+        if let (Some(p), Some(ph)) = (&self.persistence, self.photos.get(id)) {
+            if let Err(e) = p.update_photo_files(ph).await {
+                tracing::warn!("persist_photo_files({id}) failed: {e}");
             }
         }
     }
@@ -901,6 +917,15 @@ impl AppState {
         if let (Some(p), Some(a)) = (&self.persistence, self.albums.get(id)) {
             if let Err(e) = p.upsert_album(a).await {
                 tracing::warn!("persist_album({id}) failed: {e}");
+            }
+        }
+    }
+
+    /// Add photos to a stored album without rewriting the rest of it.
+    pub async fn persist_album_additions(&self, id: &str, photo_ids: &[String]) {
+        if let Some(p) = &self.persistence {
+            if let Err(e) = p.append_album_photos(id, photo_ids).await {
+                tracing::warn!("persist_album_additions({id}) failed: {e}");
             }
         }
     }
@@ -3283,11 +3308,22 @@ impl AppState {
         // CONTEXT RECOGNITION (CLIP): embed the freshly-created photos' thumbs.
         if feat.clip {
             self.embed_photos(created_ids).await;
+            for id in created_ids {
+                // Nothing to store when ML is off or the embedding failed.
+                if self.photos.get(id).is_some_and(|p| p.clip_embedding.is_some()) {
+                    self.persist_photo_part(id, PhotoPart::Embedding).await;
+                }
+            }
         }
         // OCR: extract text from the photos (original bytes if still pending,
         // else thumbnail) and fill `ocr_text`. No-op offline.
         if feat.ocr {
             self.ocr_photos(Some(batch_id), created_ids).await;
+            for id in created_ids {
+                if self.photos.get(id).is_some_and(|p| p.ocr_text.is_some()) {
+                    self.persist_photo_part(id, PhotoPart::Ocr).await;
+                }
+            }
         }
         // FACE RECOGNITION: detect faces (original bytes if still pending, else
         // thumbnail) and incrementally cluster the owner's faces into People.
@@ -3299,11 +3335,25 @@ impl AppState {
                 if let Some(owner) = owner {
                     self.cluster_faces(&owner);
                     self.persist_faces(&owner).await;
+                    for id in created_ids {
+                        self.persist_photo_part(id, PhotoPart::People).await;
+                    }
                 }
             }
         }
-        // Best-effort: push thumbnails to the configured storage backend.
-        self.store_thumbnails(created_ids).await;
+        // Best-effort: push thumbnails to the configured storage backend, except
+        // for a photo edited since: its stored thumbnail already shows the edit.
+        let mut unedited = Vec::with_capacity(created_ids.len());
+        for id in created_ids {
+            let stored = match &self.persistence {
+                Some(p) => p.get_photo(id).await.ok().flatten(),
+                None => None,
+            };
+            if !stored.is_some_and(|p| p.companions.iter().any(|c| c.ext == EDITED_EXT)) {
+                unedited.push(id.clone());
+            }
+        }
+        self.store_thumbnails(&unedited).await;
         // Best-effort: push ORIGINALS to the configured storage backend (the real
         // blob store; the in-memory `originals` map is only a demo convenience).
         self.store_originals(created_ids).await;
@@ -3324,14 +3374,8 @@ impl AppState {
                         }
                     }
                 }
+                self.persist_album_additions(alb, created_ids).await;
             }
-        }
-        // Write-through persistence (no-op in in-memory mode).
-        for pid in created_ids {
-            self.persist_photo(pid).await;
-        }
-        if let Some(alb) = &album_id {
-            self.persist_album(alb).await;
         }
     }
 
@@ -3618,7 +3662,7 @@ impl AppState {
             }
             // Persist the flipped `backed_up` flag (Postgres-first): the job runs
             // on a fresh DB snapshot, so the change must be written back per photo.
-            self.persist_photo(&id).await;
+            self.persist_photo_part(&id, PhotoPart::BackedUp).await;
             count += 1;
         }
 
