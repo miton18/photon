@@ -3,6 +3,7 @@
   import Logo from './Logo.svelte';
   import type { User } from '../api';
   import { STATS } from '../media';
+  import { placeholderAvatar } from '../placeholder';
 
   let {
     active = 'Timeline',
@@ -116,7 +117,7 @@
       <Icon name="server-cog" size={17} />
     </button>
     <button class="pk-avatar-btn" onclick={onSwitchAccount} title={`Signed in as ${user.name} — switch account`}>
-      <img class="pk-avatar" alt={user.name} src={user.avatar_url || 'https://i.pravatar.cc/64?img=12'} />
+      <img class="pk-avatar" alt={user.name} src={user.avatar_url || placeholderAvatar(user.name)} />
     </button>
   </div>
 </aside>

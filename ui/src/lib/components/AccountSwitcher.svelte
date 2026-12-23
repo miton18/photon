@@ -2,6 +2,7 @@
   import Modal from './Modal.svelte';
   import Icon from '../icons/Icon.svelte';
   import type { User } from '../api';
+  import { placeholderAvatar } from '../placeholder';
 
   let {
     users,
@@ -22,7 +23,7 @@
   <div class="pk-list">
     {#each users as u (u.id)}
       <button class="pk-listrow" onclick={() => { onPick(u.id); onClose(); }}>
-        <img src={u.avatar_url || 'https://i.pravatar.cc/64?img=12'} alt={u.name} />
+        <img src={u.avatar_url || placeholderAvatar(u.name)} alt={u.name} />
         <div class="pk-listrow-main">
           <div class="pk-listrow-name">{u.name}</div>
           <div class="pk-listrow-sub">{u.email}</div>

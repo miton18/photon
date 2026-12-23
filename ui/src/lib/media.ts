@@ -1,6 +1,6 @@
 /* Photon — image URL helpers + static chrome data.
-   Placeholder imagery via picsum.photos seeds (needs network). Swap for
-   self-hosted asset URLs in production. */
+   Photos without stored bytes (demo rows) get a locally drawn placeholder. */
+import { placeholderImage } from './placeholder';
 import { authedUrl } from './session';
 
 export interface UIPhoto {
@@ -51,13 +51,11 @@ export interface Section {
   items: UIPhoto[];
 }
 
-export const thumb = (seed: number) => `https://picsum.photos/seed/ph${seed}/400/400`;
+export const thumb = (seed: number) => placeholderImage(seed);
 export const full = (p: { portrait: boolean; seed: number }) =>
-  p.portrait
-    ? `https://picsum.photos/seed/ph${p.seed}/1100/1500`
-    : `https://picsum.photos/seed/ph${p.seed}/1600/1067`;
+  p.portrait ? placeholderImage(p.seed, 1100, 1500) : placeholderImage(p.seed, 1600, 1067);
 
-/** Prefer the real server thumbnail (uploaded photos) over the picsum placeholder.
+/** Prefer the real server thumbnail (uploaded photos) over the drawn placeholder.
  *  Server URLs carry the session token (the <img> can't send an auth header). */
 export const displayThumb = (p: { thumbUrl?: string | null; seed: number }) =>
   p.thumbUrl ? authedUrl(p.thumbUrl)! : thumb(p.seed);
@@ -72,7 +70,7 @@ function screenBox(): { w: number; h: number } {
 
 /** Big image for the lightbox/editor: the server render endpoint sized to the
  *  user's screen (real original, resized & never upscaled) when available; falls
- *  back to the picsum mock for seed photos with no stored original. */
+ *  back to the placeholder for seed photos with no stored original. */
 export const displayFull = (p: { fullUrl?: string | null; thumbUrl?: string | null; portrait: boolean; seed: number }) => {
   if (p.fullUrl) {
     const { w, h } = screenBox();

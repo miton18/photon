@@ -2,6 +2,7 @@
   import Icon from '../icons/Icon.svelte';
   import Constellation, { CONST_HUES, relWeight } from './Constellation.svelte';
   import { API, type Person } from '../api';
+  import { placeholderImage } from '../placeholder';
   import { authedUrl } from '../session';
 
   let {
@@ -34,7 +35,7 @@
   // Cover-photo thumbnail, face-cropped via CSS background (mirrors App.personAvatar).
   function avatar(p: Person): { url: string; pos: string; size: string } {
     if (!p.cover || !p.cover.source_width || !p.cover.source_height) {
-      return { url: `https://picsum.photos/seed/${p.person_id}/200/200`, pos: 'center', size: 'cover' };
+      return { url: placeholderImage(p.person_id, 200, 200), pos: 'center', size: 'cover' };
     }
     const url = authedUrl(`${API}/api/photos/${p.cover.photo_id}/thumb`)!;
     const [x, y, w, h] = p.cover.bbox;
@@ -47,7 +48,7 @@
   }
   // Plain thumbnail URL for the canvas stars (drawn, never read back → CORS-safe).
   const portrait = (p: Person): string =>
-    p.cover?.photo_id ? authedUrl(`${API}/api/photos/${p.cover.photo_id}/thumb`) ?? '' : `https://picsum.photos/seed/${p.person_id}/200/200`;
+    p.cover?.photo_id ? authedUrl(`${API}/api/photos/${p.cover.photo_id}/thumb`) ?? '' : placeholderImage(p.person_id, 200, 200);
 
   function bgStyle(p: Person): string {
     const a = avatar(p);
