@@ -812,8 +812,8 @@ pub struct UploadFileBody {
 /// with its same-base-name primary as a companion — any arrival order, serialized
 /// per base via a Postgres advisory lock so a concurrent JPG+RAW don't both create
 /// a photo. Returns the resulting photo so the client adds it to the timeline
-/// directly. Face detection runs in the BACKGROUND (the response isn't blocked by
-/// the ~10s detector; a process-wide semaphore keeps detections serial/reliable).
+/// directly. Recognition (smart search, text, faces) runs in the BACKGROUND: it can
+/// take more than ten seconds.
 pub async fn upload_file(
     State(st): State<Shared>,
     Extension(actor): Extension<AuthUser>,
@@ -860,7 +860,7 @@ pub async fn upload_file(
                 snap.seed_id_counter(b);
             }
             let known = snap.photos.len();
-            let (id, needs_faces) = snap
+            let (id, is_new) = snap
                 .ingest_single_file(&owner, &filename, &ext, bytes, &crate::extract::ExifExtractor)
                 .await;
             if let Some(al) = &album_id {
@@ -879,34 +879,35 @@ pub async fn upload_file(
             } else {
                 snap.persist_photo_files(&id).await;
             }
-            let feat = snap.storage.features.faces;
+            let f = &snap.storage.features;
+            let feat = f.faces || f.clip || f.ocr;
             let view = snap.photos.get(&id).map(|p| p.effective())?;
-            Some((id, view, needs_faces, feat))
+            Some((id, view, is_new, feat))
         })
         .await;
-    let (id, view, needs_faces, feat_faces) = result.or_500()?;
+    let (id, view, is_new, recognition_on) = result.or_500()?;
 
-    // Detect faces off the request path. Prefer a DURABLE graphile job (retried,
+    // Recognize the photo off the request path. Prefer a DURABLE graphile job (retried,
     // survives a restart, claimed once across the cluster); fall back to an inline
     // background task only when there's no worker queue (offline/tests).
-    if needs_faces && feat_faces {
+    if is_new && recognition_on {
         let utils = st.read().await.worker_utils.clone();
         match utils {
             Some(u) => {
                 if let Err(e) = u
                     .add_job(
-                        crate::jobs::DetectFaces { photo_id: id.clone(), owner_id: owner.clone() },
+                        crate::jobs::RecognizePhoto { photo_id: id.clone(), owner_id: owner.clone() },
                         graphile_worker::JobSpec::default(),
                     )
                     .await
                 {
-                    tracing::warn!("could not enqueue durable face detection for {id}: {e}");
+                    tracing::warn!("could not enqueue the recognition of {id}: {e}");
                 }
             }
             None => {
                 let st2 = st.clone();
                 tokio::spawn(async move {
-                    crate::jobs::detect_faces_for(&st2, &id).await;
+                    crate::jobs::recognize_photo(&st2, &id).await;
                 });
             }
         }
@@ -5261,6 +5262,7 @@ mod tests {
         use axum::routing::post;
         use image::GenericImageView as _;
         let app = axum::Router::new()
+            .route("/embed/image", post(|| async { Json(serde_json::json!({ "embedding": [0.6, 0.8] })) }))
             .route(
                 "/faces",
                 post(|| async {
@@ -5290,12 +5292,12 @@ mod tests {
         connect_fake_ml(&st).await;
         let pool = st.read().await.persistence.clone().unwrap();
         let first = pending_import(&st, None).await.2;
-        crate::jobs::detect_faces_for(&st, &first).await;
+        crate::jobs::recognize_photo(&st, &first).await;
         let (snap, batch_id, last) = pending_import(&st, None).await;
 
         // Meanwhile, another photo is scanned and the person gets a name.
         let second = pending_import(&st, None).await.2;
-        crate::jobs::detect_faces_for(&st, &second).await;
+        crate::jobs::recognize_photo(&st, &second).await;
         assert_eq!(pool.load_faces().await.unwrap().len(), 2, "each photo keeps its face");
         let person = pool.load_people().await.unwrap().remove(0).id;
         let body = crate::models::NamePersonBody { name: "Dana".to_string() };
@@ -5358,6 +5360,37 @@ mod tests {
         let quarter = RotateBody { degrees: 90, flip: false };
         let _ = rotate_photo(State(st.clone()), Path(id.clone()), Json(quarter)).await.unwrap();
         assert_eq!(thumb_size(&st, &id).await, (320, 240));
+    }
+
+    /// A file sent on its own, as the web UI and the phone do, goes through every
+    /// recognition step that is on.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn single_file_uploads_are_recognized(pool: PgPool) {
+        let st = shared(pool).await;
+        connect_fake_ml(&st).await;
+        let pool = st.read().await.persistence.clone().unwrap();
+        let recognized = async |id: &str| {
+            // Faces come last.
+            for _ in 0..400 {
+                if !pool.faces_for_photo(id).await.unwrap().is_empty() {
+                    return pool.get_photo(id).await.unwrap().unwrap();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            panic!("{id} was not recognized");
+        };
+        // Text is read on the full-size photo, upright.
+        let jpeg = crate::transcode::tests::oriented_jpeg(640, 480, 6);
+        let photo = recognized(&send_file(&st, "one.jpg", &jpeg).await.id).await;
+        assert_eq!(photo.clip_embedding, Some(vec![0.6, 0.8]));
+        assert_eq!(photo.ocr_text.as_deref(), Some("480x640"));
+
+        // Steps turned off are skipped.
+        let mut settings = st.read().await.storage.clone();
+        (settings.features.clip, settings.features.ocr) = (false, false);
+        pool.upsert_storage(&settings).await.unwrap();
+        let photo = recognized(&send_file(&st, "two.jpg", &jpeg).await.id).await;
+        assert_eq!((photo.clip_embedding, photo.ocr_text), (None, None));
     }
 
     /// Photos imported before orientation was applied: the job turns their size,
@@ -5440,7 +5473,7 @@ mod tests {
         for _ in 0..8 {
             ids.push(pending_import(&st, None).await.2);
         }
-        futures_util::future::join_all(ids.iter().map(|id| crate::jobs::detect_faces_for(&st, id))).await;
+        futures_util::future::join_all(ids.iter().map(|id| crate::jobs::recognize_photo(&st, id))).await;
         assert_eq!(pool.load_faces().await.unwrap().len(), 8);
         assert_eq!(pool.load_people().await.unwrap().len(), 1);
     }
