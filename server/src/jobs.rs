@@ -168,6 +168,7 @@ async fn body_purge(snap: &mut AppState) -> (&'static str, i64, String) {
             tracing::warn!("removing purged photos from albums failed: {e}");
         }
         let _ = p.cleanup_sessions().await;
+        let _ = p.cleanup_cast_sessions(crate::cast::CAST_TTL_SECS).await;
     }
     ("success", purged.len() as i64, format!("purged {}", purged.len()))
 }

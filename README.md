@@ -120,6 +120,22 @@ Its passwords are public (password = first name): **alice/alice**, **bob/bob**,
 carol/carol, dave/dave. Alice is the admin; her vault PIN is `1234`. Never expose a
 server started this way.
 
+#### Showing photos on a TV
+
+The cast button of a photo or an album offers three ways:
+
+| Screen | How | Needs |
+| --- | --- | --- |
+| Chromecast, Google TV | the browser drives the TV | Chrome or Edge, and Photon opened over **HTTPS** (a browser rule) |
+| DLNA TV | the server drives the TV | the server on the **same network** as the TV; Docker's default bridge network hides the TVs, so run the server with `network_mode: host` (and point `DATABASE_URL` and `PHOTON_ML_URL` at `localhost`) |
+| Apple TV | full-screen slideshow plus the device's **Screen Mirroring** | nothing: Safari's AirPlay API only accepts video and audio, not photos |
+
+The TV downloads the pictures itself, so it must be able to reach the server: `localhost`
+will not do. If the address used by the browser does not suit the TV, set
+`PHOTON_PUBLIC_URL` (e.g. `http://192.168.1.20:3000`). The TV never receives your session:
+it gets links limited to the photos being cast, valid for 6 hours and revoked when you
+stop casting. Keep the page open during an album, since it is what advances the photos.
+
 #### MCP server (agent access)
 
 The server embeds a **Model Context Protocol** endpoint at `POST /mcp`

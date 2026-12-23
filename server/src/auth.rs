@@ -326,6 +326,33 @@ pub async fn authorize(
     resource_authz(&min, method, path, actor, is_admin)
 }
 
+/// The photos among `ids` that `actor` may read, in the order of `ids`. Same rules
+/// as `GET /api/photos/{id}`, except that vaulted photos are left out for everyone,
+/// their owner included: the result is meant to leave the user's session.
+pub async fn readable_photos(
+    pool: &crate::db::Persistence,
+    actor: &str,
+    is_admin: bool,
+    ids: &[String],
+) -> Result<Vec<crate::models::Photo>, StatusCode> {
+    let mut min = AppState::default();
+    min.photos = load_map(pool.get_photos(ids).await.map_err(db_err)?, |p| p.id.clone());
+    min.vaults = pool.load_vaults().await.map_err(db_err)?.into_iter().collect();
+    if !is_admin && min.photos.values().any(|p| p.owner_id != actor) {
+        min.users = load_map(pool.load_users().await.map_err(db_err)?, |u| u.id.clone());
+        min.albums = load_map(pool.load_albums().await.map_err(db_err)?, |a| a.id.clone());
+        min.groups = load_map(pool.load_groups().await.map_err(db_err)?, |g| g.id.clone());
+    }
+    Ok(ids
+        .iter()
+        .filter(|id| !min.is_in_any_vault(id))
+        .filter(|id| {
+            resource_authz(&min, &Method::GET, &format!("/api/photos/{id}"), actor, is_admin).is_ok()
+        })
+        .filter_map(|id| min.photos.get(id).cloned())
+        .collect())
+}
+
 /// Collect a loaded `Vec<T>` into a keyed `HashMap` using `key`.
 fn load_map<T, F: Fn(&T) -> String>(items: Vec<T>, key: F) -> std::collections::HashMap<String, T> {
     items.into_iter().map(|i| (key(&i), i)).collect()

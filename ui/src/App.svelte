@@ -12,6 +12,10 @@
   import UploadPanel from './lib/components/UploadPanel.svelte';
   import AdminConsole from './lib/components/AdminConsole.svelte';
   import AddPhotosModal from './lib/components/AddPhotosModal.svelte';
+  import CastModal from './lib/components/CastModal.svelte';
+  import CastBar from './lib/components/CastBar.svelte';
+  import Slideshow from './lib/components/Slideshow.svelte';
+  import { cast, requestCast, stopCast } from './lib/cast.svelte';
   import AlbumPickerModal from './lib/components/AlbumPickerModal.svelte';
   import PlacesMap from './lib/components/PlacesMap.svelte';
   import Explore from './lib/components/Explore.svelte';
@@ -313,6 +317,7 @@
     modal = 'passkeys';
   }
   async function doLogout() {
+    await stopCast();
     await api.logout();
     authed = false;
     nav = 'Timeline';
@@ -432,6 +437,13 @@
   const timelinePhotos = $derived(sections.flatMap((s) => s.items));
   const photoIndex = $derived(new Map(allPhotos.map((p) => [p.id, p])));
   const currentAlbum = $derived(albums.find((a) => a.id === selectedAlbum) ?? null);
+  // Every photo of the open album, whatever the filters on screen.
+  const albumPhotos = $derived(
+    (currentAlbum?.photo_ids ?? []).map((id) => photoIndex.get(id)).filter((p): p is UIPhoto => !!p),
+  );
+  function castAlbum() {
+    if (currentAlbum) requestCast({ title: currentAlbum.name, photos: albumPhotos, albumId: currentAlbum.id });
+  }
 
   const displaySections = $derived.by((): Section[] => {
     // A query/facet is active → show server search results (already scoped),
@@ -875,7 +887,11 @@
         <div class="pk-viewbar">
           {#if nav === 'Albums'}
             <button class="pk-meta-link" onclick={() => (selectedAlbum = null)}><Icon name="chevron-left" size={15} />All albums</button>
-            <button class="pk-btn pk-btn-primary" style="margin-left:auto" onclick={() => (addingPhotos = true)}>
+            <span style="margin-left:auto"></span>
+            {#if albumPhotos.some((p) => p.kind !== 'video')}
+              <button class="pk-meta-link" onclick={castAlbum}><Icon name="cast" size={15} />Show on a TV</button>
+            {/if}
+            <button class="pk-btn pk-btn-primary" onclick={() => (addingPhotos = true)}>
               <Icon name="image-plus" size={15} />Add photos
             </button>
           {:else}
@@ -992,6 +1008,13 @@
     </div>
   {/if}
 
+  {#if cast.request}
+    <CastModal source={cast.request} onClose={() => (cast.request = null)} />
+  {/if}
+  {#if cast.slideshow}
+    <Slideshow source={cast.slideshow} onClose={() => (cast.slideshow = null)} />
+  {/if}
+  <CastBar />
   <UploadPanel />
   <Toaster />
 </div>

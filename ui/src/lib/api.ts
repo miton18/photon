@@ -221,6 +221,23 @@ export interface PluginEditorOp {
   params: { name: string; label: string; default: string }[];
 }
 
+/** A DLNA renderer found by the server on its own network. */
+export interface CastDevice {
+  id: string;
+  name: string;
+}
+export interface CastItem {
+  photo_id: string;
+  title: string;
+  url: string; // relative to the session's base_url, or to the API
+}
+export interface CastSession {
+  token: string;
+  expires_at: string;
+  base_url: string | null;
+  items: CastItem[];
+}
+
 export type StorageMode = 'filesystem' | 's3_replacement';
 export interface S3Config {
   endpoint?: string | null;
@@ -459,6 +476,17 @@ export const api = {
   // Detected faces for a photo (bounding boxes + person labels). Owner-only
   // labels: person_* fields are null for non-owners; `faces` may be empty.
   photoFaces: (id: string) => j<PhotoFaces>(`/api/photos/${id}/faces`),
+
+  // ---- casting to a TV ----
+  castDevices: () => j<CastDevice[]>('/api/cast/devices'),
+  // Temporary links, readable by the TV without an account.
+  castSession: (body: { album_id: string } | { photo_ids: string[] }) =>
+    j<CastSession>('/api/cast/sessions', { method: 'POST', body: JSON.stringify(body) }),
+  castEnd: (token: string) => j<void>(`/api/cast/sessions/${token}`, { method: 'DELETE' }),
+  castDlna: (device_id: string, url: string, title: string) =>
+    j<unknown>('/api/cast/dlna', { method: 'POST', body: JSON.stringify({ device_id, url, title }) }),
+  castDlnaStop: (device_id: string) =>
+    j<void>('/api/cast/dlna/stop', { method: 'POST', body: JSON.stringify({ device_id }) }),
 
   timeline: async (userId: string): Promise<Section[]> => {
     const data = await j<any>(`/api/users/${userId}/timeline`);

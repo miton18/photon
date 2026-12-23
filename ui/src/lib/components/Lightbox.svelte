@@ -4,7 +4,7 @@
   import Editor from './Editor.svelte';
   import { displayFull, displayThumb, type UIPhoto } from '../media';
   import { toast } from '../toast.svelte';
-  import { castPhoto } from '../cast';
+  import { requestCast } from '../cast.svelte';
   import { printPhoto } from '../print';
   import { api, API, type PhotoFaces } from '../api';
   import { authedUrl } from '../session';
@@ -167,7 +167,9 @@
         </button>
         <button class="pk-lb-ic" onclick={() => (editing = true)} title="Edit"><Icon name="sliders-horizontal" size={19} /></button>
         <button class="pk-lb-ic" onclick={() => shareLink(p)} title="Share"><Icon name="share-2" size={19} /></button>
-        <button class="pk-lb-ic" onclick={() => castPhoto(displayFull(p), p.filename)} title="Cast to TV"><Icon name="cast" size={19} /></button>
+        {#if p.kind !== 'video'}
+          <button class="pk-lb-ic" onclick={() => requestCast({ title: p.title || p.filename, photos: [p] })} title="Show on a TV"><Icon name="cast" size={19} /></button>
+        {/if}
         <button class="pk-lb-ic" onclick={() => printPhoto(displayFull(p), p.portrait)} title="Print (10×15)"><Icon name="printer" size={19} /></button>
         <button class="pk-lb-ic" onclick={() => downloadOriginal(p)} title="Download"><Icon name="download" size={19} /></button>
         <span class="pk-lb-sep"></span>
