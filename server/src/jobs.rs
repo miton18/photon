@@ -299,7 +299,8 @@ async fn body_reset_faces(snap: &mut AppState) -> (&'static str, i64, String) {
 }
 
 /// Re-extract EXIF for every live photo from its stored original and persist the
-/// refreshed immutable metadata (overrides are untouched).
+/// refreshed immutable metadata (overrides are untouched). A photo whose original
+/// holds no date keeps the one it was given at import.
 async fn body_reextract_metadata(snap: &mut AppState) -> (&'static str, i64, String) {
     use crate::extract::MetadataExtractor as _;
     let entries: Vec<(String, String)> = snap
@@ -311,8 +312,11 @@ async fn body_reextract_metadata(snap: &mut AppState) -> (&'static str, i64, Str
     let mut updated = 0i64;
     for (id, filename) in &entries {
         let Some((bytes, _ct)) = snap.load_original(id).await else { continue };
-        let exif = crate::extract::ExifExtractor.extract(&bytes, filename);
+        let mut exif = crate::extract::ExifExtractor.extract(&bytes, filename);
         if let Some(p) = snap.photos.get_mut(id) {
+            if exif.taken_at.is_empty() {
+                exif.taken_at = p.exif.taken_at.clone();
+            }
             p.exif = exif;
         }
         snap.persist_photo_part(id, PhotoPart::Exif).await;
@@ -538,6 +542,9 @@ mod tests {
         st.albums.get_mut(&album_id).unwrap().photo_ids = vec![id.clone(), expired];
         st.persist_seed().await;
 
+        let taken_at = st.photos[&id].exif.taken_at.clone();
+        assert!(!taken_at.is_empty());
+
         // `st` is now the job's copy. Behind its back, the user changes the rows.
         let mut photo = pool.get_photo(&id).await.unwrap().unwrap();
         photo.overrides = MetadataOverride { title: Some("Mine".into()), ..Default::default() };
@@ -557,6 +564,7 @@ mod tests {
         assert!(photo.analyzed);
         assert!(photo.thumb_url.is_some());
         assert_eq!((photo.exif.width, photo.exif.height), (40, 30));
+        assert_eq!(photo.exif.taken_at, taken_at, "the original has no date");
         let album = pool.get_album(&album_id).await.unwrap().unwrap();
         assert_eq!(album.name, "Renamed");
         assert_eq!(album.photo_ids, [id]);
