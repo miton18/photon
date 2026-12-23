@@ -1549,11 +1549,8 @@ pub async fn public_album_render(
     if !target.is_image() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let (orig_w, orig_h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok())
-        .unwrap_or((RENDER_MAX_EDGE, RENDER_MAX_EDGE));
+    let (orig_w, orig_h) = crate::transcode::upright_header(&bytes)
+        .map_or((RENDER_MAX_EDGE, RENDER_MAX_EDGE), |(w, h, _)| (w, h));
     let width = q.w.unwrap_or(RENDER_MAX_EDGE).min(orig_w).max(1);
     let height = q.h.unwrap_or(RENDER_MAX_EDGE).min(orig_h).max(1);
     let plan = TranscodePlan {
@@ -2631,14 +2628,11 @@ pub async fn render_photo(
     // Resize box. Default each missing bound to the sane max edge, THEN clamp the
     // box to the original's own pixel size so we FIT-within without ever upscaling
     // beyond the original. Read the dimensions from the JPEG/PNG HEADER ONLY
-    // (`into_dimensions`) — do NOT fully decode here, or we'd decode the (possibly
+    // (`upright_header`) — do NOT fully decode here, or we'd decode the (possibly
     // 20 MP) original TWICE (once for dims, once in the transcoder). On failure,
     // fall back to the max edge; the transcoder will still error out cleanly.
-    let (orig_w, orig_h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok())
-        .unwrap_or((RENDER_MAX_EDGE, RENDER_MAX_EDGE));
+    let (orig_w, orig_h) = crate::transcode::upright_header(&bytes)
+        .map_or((RENDER_MAX_EDGE, RENDER_MAX_EDGE), |(w, h, _)| (w, h));
     let width = q.w.unwrap_or(RENDER_MAX_EDGE).min(orig_w).max(1);
     let height = q.h.unwrap_or(RENDER_MAX_EDGE).min(orig_h).max(1);
     let plan = TranscodePlan {
@@ -3162,7 +3156,11 @@ pub async fn apply_plugin_edit(
         .await
         .or_500()?
         .or_404()?;
-    let (bytes, ct) = cfg.load_original_blob(&photo).await.or_404()?;
+    let (mut bytes, mut ct) = cfg.load_original_blob(&photo).await.or_404()?;
+    // A plugin's output carries no EXIF: hand it the picture as displayed.
+    if let Some(upright) = crate::transcode::turned_upright(&bytes).await {
+        (bytes, ct) = (upright, MediaFormat::Jpeg.mime().to_string());
+    }
 
     let params = params.map(|Json(p)| p).unwrap_or_default();
     let (out, out_ct) = host
@@ -3193,7 +3191,7 @@ pub struct RotateBody {
 
 /// Apply a 90°-step rotation (+ optional H-flip) to raw image bytes, returning PNG.
 fn rotate_image_bytes(bytes: &[u8], degrees: i32, flip: bool) -> Option<Vec<u8>> {
-    let img = image::load_from_memory(bytes).ok()?;
+    let img = crate::transcode::decode_upright(bytes).ok()?;
     let mut img = match degrees.rem_euclid(360) {
         90 => img.rotate90(),
         180 => img.rotate180(),
@@ -3328,7 +3326,7 @@ fn adjust_image_bytes(bytes: &[u8], a: &AdjustBody) -> Option<Vec<u8>> {
         )
     };
 
-    let img = image::load_from_memory(bytes).ok()?;
+    let img = crate::transcode::decode_upright(bytes).ok()?;
     let mut rgba = img.to_rgba8();
     for px in rgba.pixels_mut() {
         let mut r = px[0] as f32 / 255.0;
@@ -3431,6 +3429,8 @@ pub async fn inpaint_photo(
     // else the original) so consecutive erases accumulate. The original is never
     // touched; the result is stored as the `edited` companion.
     let (bytes, _ct) = cfg.load_display_blob(&photo).await.or_404()?;
+    // The mask and the tap point refer to the picture as displayed.
+    let bytes = crate::transcode::turned_upright(&bytes).await.unwrap_or(bytes);
 
     let out = ml
         .inpaint(bytes, mask.to_vec())
@@ -3470,6 +3470,8 @@ pub async fn segment_photo(
     let ml = ml.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let photo = pool.get_photo(&id).await.or_500()?.or_404()?;
     let (bytes, _ct) = cfg.load_display_blob(&photo).await.or_404()?;
+    // The mask and the tap point refer to the picture as displayed.
+    let bytes = crate::transcode::turned_upright(&bytes).await.unwrap_or(bytes);
     let mask = ml
         .segment(bytes, q.x, q.y)
         .await
@@ -5319,6 +5321,101 @@ mod tests {
         crate::jobs::run_named(&st, "reset_faces", "manual").await.unwrap();
         check("reset").await;
         assert_eq!(ids(pool.load_faces().await.unwrap()), before);
+    }
+
+    /// Send one file the way the web UI does; returns the photo.
+    async fn send_file(st: &Shared, filename: &str, bytes: &[u8]) -> PhotoView {
+        use base64::Engine as _;
+        let body = UploadFileBody {
+            owner_id: "usr_alice".to_string(),
+            album_id: None,
+            filename: filename.to_string(),
+            bytes: base64::engine::general_purpose::STANDARD.encode(bytes),
+        };
+        let actor = Extension(crate::auth::AuthUser("usr_alice".to_string()));
+        upload_file(State(st.clone()), actor, Json(body)).await.unwrap().1.0
+    }
+
+    /// A photo taken in portrait (EXIF orientation 6: stored lying down) is upright
+    /// everywhere: size, thumbnail, render and edits.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn portrait_photos_are_shown_upright(pool: PgPool) {
+        use axum::response::IntoResponse as _;
+        let st = shared(pool).await;
+        let photo = send_file(&st, "portrait.jpg", &crate::transcode::tests::oriented_jpeg(640, 480, 6)).await;
+        assert_eq!((photo.width, photo.height), (480, 640));
+        let id = photo.id;
+        assert_eq!(thumb_size(&st, &id).await, (240, 320));
+
+        let query = RenderQuery { w: Some(100), h: None, fmt: None, supports: None };
+        let resp = render_photo(State(st.clone()), Path(id.clone()), Query(query)).await.unwrap();
+        let out = image::load_from_memory(&body_bytes(resp.into_response()).await).unwrap();
+        assert_eq!((out.width(), out.height()), (100, 133));
+
+        let adjust: AdjustBody = serde_json::from_value(serde_json::json!({ "brightness": 20 })).unwrap();
+        let _ = adjust_photo(State(st.clone()), Path(id.clone()), Json(adjust)).await.unwrap();
+        assert_eq!(thumb_size(&st, &id).await, (240, 320));
+        let quarter = RotateBody { degrees: 90, flip: false };
+        let _ = rotate_photo(State(st.clone()), Path(id.clone()), Json(quarter)).await.unwrap();
+        assert_eq!(thumb_size(&st, &id).await, (320, 240));
+    }
+
+    /// Photos imported before orientation was applied: the job turns their size,
+    /// thumbnail and faces once, and leaves a manual rotation alone.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rebuilding_thumbnails_turns_older_photos_once(pg: PgPool) {
+        let st = shared(pg.clone()).await;
+        let jpeg = crate::transcode::tests::oriented_jpeg(640, 480, 6);
+        let id = send_file(&st, "old.jpg", &jpeg).await.id;
+        let edited = send_file(&st, "turned.jpg", &jpeg).await.id;
+        let quarter = RotateBody { degrees: 90, flip: false };
+        let _ = rotate_photo(State(st.clone()), Path(edited.clone()), Json(quarter)).await.unwrap();
+
+        // Put them back in the state an earlier version left them in.
+        let size = r#"exif || '{"width": 640, "height": 480}'"#;
+        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE photos SET upright = FALSE, exif = {size}")))
+            .execute(&pg)
+            .await
+            .unwrap();
+        {
+            let mut g = st.write().await;
+            g.load_from_db().await.unwrap();
+            let face = crate::models::Face {
+                id: "face_old".to_string(),
+                photo_id: id.clone(),
+                owner_id: "usr_alice".to_string(),
+                bbox: [100.0, 20.0, 60.0, 40.0],
+                embedding: vec![1.0, 0.0],
+                score: 0.9,
+                person_id: None,
+                ignored: false,
+                assigned_label: None,
+                confirmed: false,
+            };
+            g.faces.insert(face.id.clone(), face);
+            g.cluster_faces("usr_alice");
+            g.persist_faces("usr_alice").await;
+            let sideways = AppState::render_thumbnail_bytes(&png_bytes(640, 480)).unwrap();
+            for photo in [&id, &edited] {
+                g.active_backend().put_object(&format!("thumbs/{photo}.webp"), &sideways).await.unwrap();
+            }
+        }
+
+        let pool = st.read().await.persistence.clone().unwrap();
+        // Any order, any number of times.
+        for job in ["rebuild_thumbnails", "reextract_metadata", "rebuild_thumbnails"] {
+            let run = crate::jobs::run_named(&st, job, "manual").await.unwrap();
+            assert_eq!((run.outcome.as_str(), run.items), ("success", 2), "{job}");
+            for photo in [&id, &edited] {
+                let p = pool.get_photo(photo).await.unwrap().unwrap();
+                assert_eq!((p.exif.width, p.exif.height), (480, 640), "{job}");
+            }
+            assert_eq!(thumb_size(&st, &id).await, (240, 320), "{job}");
+            assert_eq!(thumb_size(&st, &edited).await, (320, 240), "{job}: keeps the manual rotation");
+            let turned = [420.0, 100.0, 40.0, 60.0];
+            assert_eq!(pool.faces_for_photo(&id).await.unwrap()[0].bbox, turned, "{job}");
+            assert_eq!(pool.load_people().await.unwrap()[0].cover_bbox, Some(turned), "{job}");
+        }
     }
 
     /// Text is read on the original: the 320px thumbnail makes it illegible.

@@ -18,7 +18,8 @@
 
 use std::io::Cursor;
 
-use image::{ImageFormat, ImageReader};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 
 /// A media container/codec format we can negotiate, encode or describe.
@@ -397,6 +398,73 @@ impl std::fmt::Display for TranscodeError {
 
 impl std::error::Error for TranscodeError {}
 
+// ---- EXIF orientation ----
+//
+// A camera held sideways stores the picture as the sensor saw it, plus an EXIF tag
+// saying how to turn it. Browsers obey the tag; the `image` crate and the ML sidecar
+// do not, and it is lost on re-encoding. Every decode of a stored original must
+// therefore go through these functions.
+
+/// Decode an image, turned the way it must be displayed.
+pub fn decode_upright(bytes: &[u8]) -> image::ImageResult<DynamicImage> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?.into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut img = DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
+    Ok(img)
+}
+
+/// `(width, height)` of an image as displayed, and the orientation that takes its
+/// stored pixels there. Reads the header only.
+pub fn upright_header(bytes: &[u8]) -> Option<(u32, u32, Orientation)> {
+    let mut decoder =
+        ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok()?;
+    let (w, h) = decoder.dimensions();
+    Some(match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (h, w, orientation),
+        _ => (w, h, orientation),
+    })
+}
+
+/// An upright JPEG of an image that needs turning, for a consumer that ignores
+/// EXIF. `None` when `bytes` can be used as they are.
+pub async fn turned_upright(bytes: &[u8]) -> Option<Vec<u8>> {
+    if matches!(upright_header(bytes)?.2, Orientation::NoTransforms) {
+        return None;
+    }
+    let bytes = bytes.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let img = decode_upright(&bytes).ok()?;
+        let mut out = Vec::new();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95);
+        img.into_rgb8().write_with_encoder(encoder).ok()?;
+        Some(out)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Move an `[x, y, w, h]` box from the stored pixels to the image as displayed,
+/// whose size is `width` x `height`.
+pub fn turn_box([x, y, w, h]: [f32; 4], width: u32, height: u32, orientation: Orientation) -> [f32; 4] {
+    let (width, height) = (width as f32, height as f32);
+    match orientation {
+        Orientation::NoTransforms => [x, y, w, h],
+        Orientation::FlipHorizontal => [width - x - w, y, w, h],
+        Orientation::Rotate180 => [width - x - w, height - y - h, w, h],
+        Orientation::FlipVertical => [x, height - y - h, w, h],
+        Orientation::Rotate90FlipH => [y, x, h, w],
+        Orientation::Rotate90 => [width - y - h, x, h, w],
+        Orientation::Rotate270FlipH => [width - y - h, height - x - w, h, w],
+        Orientation::Rotate270 => [y, height - x - w, h, w],
+    }
+}
+
 /// Produces actual transcoded bytes. Kept behind a trait so a fake can be
 /// slotted in for tests / different toolchains.
 pub trait Transcoder {
@@ -428,12 +496,7 @@ impl Transcoder for RealTranscoder {
             .image_format()
             .ok_or(TranscodeError::UnsupportedTarget(plan.format))?;
 
-        let reader = ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|e| TranscodeError::Decode(e.to_string()))?;
-        let img = reader
-            .decode()
-            .map_err(|e| TranscodeError::Decode(e.to_string()))?;
+        let img = decode_upright(bytes).map_err(|e| TranscodeError::Decode(e.to_string()))?;
 
         // Resize (downscale) to the planned dims. `thumbnail` preserves aspect
         // ratio and is fast; we pass the already-clamped plan dims.
@@ -501,7 +564,7 @@ impl Transcoder for RealTranscoder {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -641,6 +704,41 @@ mod tests {
         use image::GenericImageView;
         let (w, _h) = decoded.dimensions();
         assert!((40..=50).contains(&w), "expected ~50px wide, got {w}");
+    }
+
+    /// A picture with a red square at the top left of its STORED pixels, tagged with
+    /// the given EXIF orientation.
+    pub(crate) fn oriented_jpeg(w: u32, h: u32, orientation: u8) -> Vec<u8> {
+        use image::ImageEncoder as _;
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb(if x < 32 && y < 16 { [255, 0, 0] } else { [0, 0, 255] })
+        });
+        let mut out = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95);
+        let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+        encoder.set_exif_metadata(exif).unwrap();
+        encoder.write_image(&img, w, h, image::ExtendedColorType::Rgb8).unwrap();
+        out
+    }
+
+    #[test]
+    fn every_orientation_is_applied_to_pixels_and_boxes() {
+        for tag in 1..=8 {
+            let bytes = oriented_jpeg(160, 96, tag);
+            let img = decode_upright(&bytes).unwrap().into_rgb8();
+            let (w, h, orientation) = upright_header(&bytes).unwrap();
+            assert_eq!((w, h), img.dimensions(), "orientation {tag}");
+            assert_eq!((w, h), if tag < 5 { (160, 96) } else { (96, 160) });
+            // The box of the red square must follow it.
+            let [x, y, bw, bh] = turn_box([0.0, 0.0, 32.0, 16.0], w, h, orientation).map(|v| v as u32);
+            for (px, py, p) in img.enumerate_pixels() {
+                let inside = (x..x + bw).contains(&px) && (y..y + bh).contains(&py);
+                // Leave the blurred JPEG edge out.
+                let edge = px.abs_diff(x).min(px.abs_diff(x + bw)) < 4 || py.abs_diff(y).min(py.abs_diff(y + bh)) < 4;
+                assert!(edge || (p[0] > 128) == inside, "orientation {tag} at {px},{py}");
+            }
+        }
     }
 
     #[test]

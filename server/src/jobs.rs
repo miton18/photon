@@ -212,25 +212,35 @@ async fn body_duplicates(snap: &mut AppState) -> (&'static str, i64, String) {
 
 // ---- Maintenance passes (re-process the whole library) ----
 
-/// Re-render the thumbnail for every live photo from its stored original, push it
-/// to the backend, and persist the updated `thumb_url`.
+/// Re-render the thumbnail of every live photo from what it displays (its edited
+/// version if it has one), and bring photos imported before EXIF orientation was
+/// applied up to date (see [`AppState::turn_upright`]).
 async fn body_rebuild_thumbnails(snap: &mut AppState) -> (&'static str, i64, String) {
+    let Some(db) = snap.persistence.clone() else { return ("failed", 0, "no database".to_string()) };
+    let (cfg, backend) = (snap.storage_ctx(), snap.active_backend());
     let ids: Vec<String> =
         snap.photos.values().filter(|p| p.deleted_at.is_none()).map(|p| p.id.clone()).collect();
     let mut rebuilt = 0i64;
     for id in &ids {
-        let Some((bytes, _ct)) = snap.load_original(id).await else { continue };
-        if let Some(thumb) = AppState::render_thumbnail_bytes(&bytes) {
-            snap.thumbs.insert(id.clone(), (thumb, crate::transcode::MediaFormat::Webp.mime().to_string()));
-            if let Some(p) = snap.photos.get_mut(id) {
-                p.thumb_url = Some(format!("/api/photos/{id}/thumb"));
+        if let Some((original, _ct)) = snap.load_original(id).await {
+            if let Err(e) = snap.turn_upright(id, &original).await {
+                return ("failed", rebuilt, format!("database error: {e}"));
             }
-            snap.persist_photo_part(id, PhotoPart::Thumbnail).await;
-            rebuilt += 1;
         }
+        // Read again: the photo may have been edited since the job started.
+        let Ok(Some(photo)) = db.get_photo(id).await else { continue };
+        let Some((bytes, _ct)) = cfg.load_display_blob(&photo).await else { continue };
+        let thumb = tokio::task::spawn_blocking(move || AppState::render_thumbnail_bytes(&bytes)).await;
+        let Ok(Some(thumb)) = thumb else { continue };
+        if backend.put_object(&format!("thumbs/{id}.webp"), &thumb).await.is_err() {
+            continue;
+        }
+        if let Some(p) = snap.photos.get_mut(id) {
+            p.thumb_url = Some(format!("/api/photos/{id}/thumb"));
+        }
+        snap.persist_photo_part(id, PhotoPart::Thumbnail).await;
+        rebuilt += 1;
     }
-    // Push the freshly-rendered thumbnails to the storage backend.
-    snap.store_thumbnails(&ids).await;
     ("success", rebuilt, format!("rebuilt {rebuilt} thumbnail(s)"))
 }
 
@@ -312,6 +322,10 @@ async fn body_reextract_metadata(snap: &mut AppState) -> (&'static str, i64, Str
     let mut updated = 0i64;
     for (id, filename) in &entries {
         let Some((bytes, _ct)) = snap.load_original(id).await else { continue };
+        // The size extracted below is the displayed one: face boxes must follow.
+        if let Err(e) = snap.turn_upright(id, &bytes).await {
+            return ("failed", updated, format!("database error: {e}"));
+        }
         let mut exif = crate::extract::ExifExtractor.extract(&bytes, filename);
         if let Some(p) = snap.photos.get_mut(id) {
             if exif.taken_at.is_empty() {
@@ -534,8 +548,10 @@ mod tests {
         let (id, expired) = (live[0].clone(), live[1].clone());
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(40, 30).write_to(&mut png, image::ImageFormat::Png).unwrap();
-        st.store_original(&id, "png", png.get_ref());
+        let ext = st.photos[&id].filename.rsplit('.').next().unwrap().to_lowercase();
+        st.store_original(&id, &ext, png.get_ref());
         st.photos.get_mut(&id).unwrap().analyzed = false;
+        st.store_originals(std::slice::from_ref(&id)).await;
         // One expired photo, held by an album, for the purge.
         st.photos.get_mut(&expired).unwrap().deleted_at = Some("2000-01-01T00:00:00Z".to_string());
         let album_id = st.albums.keys().next().cloned().unwrap();

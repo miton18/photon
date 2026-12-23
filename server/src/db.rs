@@ -255,11 +255,11 @@ impl Persistence {
         // the production ANN index; this `float8[]` is the source of truth the
         // server reads back. `f32 -> f64` widening is lossless.
         sqlx::query(
-            "INSERT INTO photos (id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) \
+            "INSERT INTO photos (id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding, upright) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) \
              ON CONFLICT (id) DO UPDATE SET owner_id=$2, filename=$3, seed=$4, kind=$5, \
                exif=$6, overrides=$7, companions=$8, archived=$9, deleted_at=$10, backed_up=$11, thumb_url=$12, size_mb=$13, \
-               ocr_text=$14, ai_tags=$15, ai_people=$16, analyzed=$17, clip_embedding=$18",
+               ocr_text=$14, ai_tags=$15, ai_people=$16, analyzed=$17, clip_embedding=$18, upright=$19",
         )
         .bind(&p.id)
         .bind(&p.owner_id)
@@ -279,6 +279,7 @@ impl Persistence {
         .bind(serde_json::to_value(&p.ai_people).unwrap_or_default())
         .bind(p.analyzed)
         .bind(embedding_column(p))
+        .bind(p.upright)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -325,6 +326,55 @@ impl Persistence {
         Ok(())
     }
 
+    /// Store the displayed size of a photo imported before EXIF orientation was
+    /// applied, and move the boxes of its faces accordingly. Does nothing if that was
+    /// already done. The caller must hold [`Self::lock_faces`].
+    pub async fn turn_photo_upright(
+        &self,
+        id: &str,
+        width: u32,
+        height: u32,
+        orientation: image::metadata::Orientation,
+    ) -> Result<(), sqlx::Error> {
+        let turn = |bbox: serde_json::Value| {
+            let turned = crate::transcode::turn_box(from_json(bbox), width, height, orientation);
+            serde_json::to_value(turned).unwrap_or_default()
+        };
+        let mut tx = self.pool.begin().await?;
+        let done = sqlx::query(
+            "UPDATE photos SET upright = TRUE, \
+               exif = exif || jsonb_build_object('width', $2::bigint, 'height', $3::bigint) \
+             WHERE id = $1 AND NOT upright",
+        )
+        .bind(id)
+        .bind(width as i64)
+        .bind(height as i64)
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Ok(());
+        }
+        for row in sqlx::query("SELECT id, bbox FROM faces WHERE photo_id = $1").bind(id).fetch_all(&mut *tx).await? {
+            sqlx::query("UPDATE faces SET bbox = $2 WHERE id = $1")
+                .bind(row.get::<String, _>("id"))
+                .bind(turn(row.get("bbox")))
+                .execute(&mut *tx)
+                .await?;
+        }
+        let covers = sqlx::query("SELECT id, cover_bbox FROM people WHERE cover_photo_id = $1 AND cover_bbox IS NOT NULL")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+        for row in covers {
+            sqlx::query("UPDATE people SET cover_bbox = $2 WHERE id = $1")
+                .bind(row.get::<String, _>("id"))
+                .bind(turn(row.get("cover_bbox")))
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await
+    }
+
     /// Store the outcome of an edit: `p`'s `edited` companion, or its absence after
     /// a revert. Returns the updated row, `None` if the photo no longer exists.
     pub async fn save_edited_companion(&self, p: &Photo) -> Result<Option<Photo>, sqlx::Error> {
@@ -352,7 +402,7 @@ impl Persistence {
         companions.extend(current.companions.into_iter().filter(|c| c.ext == EDITED_EXT));
         sqlx::query(
             "UPDATE photos SET filename = $2, kind = $3, exif = $4, size_mb = $5, thumb_url = $6, \
-               companions = $7 WHERE id = $1",
+               companions = $7, upright = $8 WHERE id = $1",
         )
         .bind(&p.id)
         .bind(&p.filename)
@@ -361,6 +411,7 @@ impl Persistence {
         .bind(p.size_mb)
         .bind(&p.thumb_url)
         .bind(serde_json::to_value(&companions).unwrap_or_default())
+        .bind(p.upright)
         .execute(&mut *tx)
         .await?;
         tx.commit().await
@@ -1243,7 +1294,7 @@ impl Persistence {
         id: &str,
         archived: bool,
     ) -> Result<Option<Photo>, sqlx::Error> {
-        let cols = "id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding";
+        let cols = "id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding, upright";
         let row = sqlx::query(AssertSqlSafe(format!(
             "UPDATE photos SET archived = $2 WHERE id = $1 RETURNING {cols}"
         )))
@@ -1261,7 +1312,7 @@ impl Persistence {
         id: &str,
         deleted_at: Option<String>,
     ) -> Result<Option<Photo>, sqlx::Error> {
-        let cols = "id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding";
+        let cols = "id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding, upright";
         let row = sqlx::query(AssertSqlSafe(format!(
             "UPDATE photos SET deleted_at = $2 WHERE id = $1 RETURNING {cols}"
         )))
@@ -1466,7 +1517,7 @@ fn from_json<T: serde::de::DeserializeOwned + Default>(v: serde_json::Value) -> 
 /// irrelevant — but the SET of columns must stay in sync with the `r.get(...)`
 /// reads below. A `&'static str` interpolated into a query string (no user
 /// input) carries no injection risk.
-const PHOTO_COLUMNS: &str = "id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding";
+const PHOTO_COLUMNS: &str = "id, owner_id, filename, seed, kind, exif, overrides, companions, archived, deleted_at, backed_up, thumb_url, size_mb, ocr_text, ai_tags, ai_people, analyzed, clip_embedding, upright";
 
 /// `clip_embedding` as its `float8[]` column stores it (`f32 -> f64` is lossless).
 fn embedding_column(p: &Photo) -> Option<Vec<f64>> {
@@ -1518,6 +1569,7 @@ fn row_to_photo(r: &sqlx::postgres::PgRow) -> Photo {
         ai_people: from_json(r.get("ai_people")),
         analyzed: r.get("analyzed"),
         clip_embedding,
+        upright: r.get("upright"),
         full_url,
     }
 }

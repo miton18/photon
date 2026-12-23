@@ -175,6 +175,7 @@ mod tests {
             ai_people: Vec::new(),
             analyzed: false,
             clip_embedding: None,
+            upright: true,
             full_url: None,
         }
     }
