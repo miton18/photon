@@ -169,9 +169,9 @@ async fn embed_text(State(state): State<AppState>, payload: Json<TextRequest>) -
     let Some(clip) = state.inner.clip.as_ref() else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "CLIP model not loaded");
     };
-    match clip.embed_text(text) {
-        Ok(embedding) => {
-            Json(json!({ "embedding": embedding, "min_score": clip::MIN_SCORE })).into_response()
+    match clip.embed_query(text) {
+        Ok(q) => {
+            Json(json!({ "embedding": q.embedding, "min_score": q.min_score })).into_response()
         }
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("embed failed: {e}")),
     }
