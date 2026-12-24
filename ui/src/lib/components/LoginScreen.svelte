@@ -266,13 +266,6 @@
           >
         </span>
       </div>
-      <div class="pk-auth-form-btm">
-        <span class="ok"><Icon name="shield-check" size={13} /> Secure connection</span>
-        <span class="dot"></span>
-        <span>{location.host}</span>
-        <span class="dot"></span>
-        <span>Photon</span>
-      </div>
     </form>
   </div>
 </div>
@@ -335,9 +328,6 @@
   .pk-auth-signup { font-size: var(--text-sm); color: var(--text-muted); }
   .pk-auth-signup a { color: var(--accent-text); font-weight: var(--fw-medium); cursor: pointer; }
   .pk-auth-signup a:hover { text-decoration: underline; }
-  .pk-auth-form-btm { display: flex; align-items: center; gap: 10px; font-family: var(--font-mono); font-size: 10.5px; color: var(--text-faint); padding-top: 8px; }
-  .pk-auth-form-btm .dot { width: 3px; height: 3px; border-radius: 50%; background: currentColor; opacity: .5; }
-  .pk-auth-form-btm .ok { color: var(--success); display: inline-flex; align-items: center; gap: 5px; }
 
   @media (max-width: 880px) { .pk-auth { grid-template-columns: 1fr; } .pk-auth-show { display: none; } }
 </style>
