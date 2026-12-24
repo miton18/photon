@@ -37,13 +37,17 @@ crate.
 |--------|----------------|----------------------------|-----------------------------------|
 | GET    | `/health`      | —                          | `{"status":"ok","model":…,"dim":768,"ocr":{…},"faces":{…},"clip_loaded":bool}` |
 | POST   | `/embed/image` | raw image bytes            | `{"embedding": [f32; dim]}` (L2-normalized) |
-| POST   | `/embed/text`  | `{"text": "voiture jaune"}` | `{"embedding": [f32; dim], "min_score": 0.07}` (L2-normalized) |
+| POST   | `/embed/text`  | `{"text": "voiture jaune"}` | `{"embedding": [f32; dim], "min_score": f32}` (L2-normalized) |
 | POST   | `/ocr`         | raw image bytes            | `{"text": "joined\ntext", "lines": ["per","line"]}` |
 | POST   | `/faces`       | raw image bytes            | `{"faces": [{"bbox":[x,y,w,h], "embedding":[f32; 512], "score":0.99}]}` (embeddings L2-normalized) |
 
 Embeddings are L2-normalized, so a dot product equals cosine similarity.
-`min_score` is the similarity from which a photo counts as a match: it belongs to
-the model, so the server reads it from here instead of hard-coding it. `/ocr`
+`min_score` is the similarity from which a photo counts as a match for this query.
+It changes with each query: the text vector and the threshold are calibrated for
+the default model (`src/siglip2_calibration.json`), because some queries and some
+photos, screenshots above all, are close to everything. With another model, set
+`PHOTON_CLIP_MODEL` to its name: the calibration is then left out, for a fixed and
+rougher threshold. `/ocr`
 returns the recognized text both joined (newline-separated) and per-line; an
 image with no detectable text yields an empty string + empty list (HTTP 200).
 `/faces` returns one entry per detected face (`bbox` is `[x,y,w,h]` in pixels); an

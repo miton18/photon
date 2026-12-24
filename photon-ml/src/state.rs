@@ -32,6 +32,7 @@ impl AppState {
     /// a load error for one capability is logged and that capability is disabled.
     pub fn load(config: Config) -> Self {
         let clip = match Clip::try_load(
+            &config.clip_model_name,
             &config.model_path(&config.clip_image_file),
             &config.model_path(&config.clip_text_file),
             &config.model_path(&config.clip_tokenizer_file),
