@@ -7,7 +7,7 @@
 {#if cast.current}
   {@const c = cast.current}
   <div class="pk-castbar" role="region" aria-label="Casting">
-    <Icon name="cast" size={17} color="var(--accent)" />
+    <Icon name="cast" size={17} color="var(--accent-text)" />
     <div class="pk-castbar-text">
       <div class="pk-castbar-title">{c.title}</div>
       <div class="pk-castbar-sub">{c.screen}{c.items.length > 1 ? ` · ${c.index + 1} / ${c.items.length}` : ''}</div>

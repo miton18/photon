@@ -7,11 +7,10 @@
 
   let {
     active = 'Timeline',
-    theme = 'dark',
     user,
     counts = {},
     onNav,
-    onToggleTheme,
+    onOpenTheme,
     onSwitchAccount,
     onOpenSettings,
     onOpenAdmin,
@@ -21,11 +20,10 @@
     storage = null,
   }: {
     active?: string;
-    theme?: 'dark' | 'light';
     user: User;
     counts?: Record<string, number>;
     onNav: (label: string) => void;
-    onToggleTheme: () => void;
+    onOpenTheme: () => void;
     onSwitchAccount: () => void;
     onOpenSettings: () => void;
     onOpenAdmin: () => void;
@@ -108,9 +106,7 @@
   </div>
 
   <div class="pk-side-foot">
-    <button class="pk-iconbtn" onclick={onToggleTheme} title="Toggle theme">
-      <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={17} />
-    </button>
+    <button class="pk-iconbtn" onclick={onOpenTheme} title="Theme"><Icon name="palette" size={17} /></button>
     <button class="pk-iconbtn" onclick={onOpenSecurity} title="Passkeys & security"><Icon name="key-round" size={17} /></button>
     <button class="pk-iconbtn" onclick={onOpenSettings} title="Storage & settings"><Icon name="settings" size={17} /></button>
     <button class="pk-admin-badge" onclick={onOpenAdmin} title="Admin console · server administration">

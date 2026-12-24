@@ -77,6 +77,9 @@ Monorepo (not a Cargo workspace — each Rust crate is independent with path dep
   required on every open.
 - **Trash** with configurable retention (default 7 days) and **Archive** (hidden
   from timeline/search but kept).
+- Seven **themes**, chosen per account and synced between the web and the mobile app
+  (`GET`/`PUT /api/me/theme`; the most recent choice wins, even one made offline).
+  Identifiers and colours live in one file, [`ui/src/lib/themes.json`](ui/src/lib/themes.json).
 - Device-aware **transcoding** of photos/videos (right resolution + format).
 
 ## Getting started

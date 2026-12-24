@@ -33,20 +33,17 @@ body {
 /* Brand scrollbars — thin, neutral, only thumb visible */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--slate-300) transparent;
+  scrollbar-color: var(--border-strong) transparent;
 }
-.dark * { scrollbar-color: var(--slate-700) transparent; }
 *::-webkit-scrollbar { width: 10px; height: 10px; }
 *::-webkit-scrollbar-track { background: transparent; }
 *::-webkit-scrollbar-thumb {
-  background: var(--slate-300);
+  background: var(--border-strong);
   border: 3px solid transparent;
   border-radius: var(--radius-pill);
   background-clip: content-box;
 }
-.dark *::-webkit-scrollbar-thumb { background: var(--slate-700); background-clip: content-box; }
-*::-webkit-scrollbar-thumb:hover { background: var(--slate-400); background-clip: content-box; }
-.dark *::-webkit-scrollbar-thumb:hover { background: var(--slate-600); background-clip: content-box; }
+*::-webkit-scrollbar-thumb:hover { background: var(--text-faint); background-clip: content-box; }
 
 /* Typographic helpers used across specimen cards & kits */
 .font-mono { font-family: var(--font-mono); }

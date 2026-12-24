@@ -114,7 +114,7 @@
   .pk-pk-empty { color: var(--text-faint); font-size: var(--text-sm); padding: 14px 0; text-align: center; }
   .pk-pk-list { display: flex; flex-direction: column; gap: 6px; }
   .pk-pk-item { display: flex; align-items: center; gap: 11px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
-  .pk-pk-ic { color: var(--accent); display: grid; place-items: center; }
+  .pk-pk-ic { color: var(--accent-text); display: grid; place-items: center; }
   .pk-pk-meta { display: flex; flex-direction: column; min-width: 0; }
   .pk-pk-name { font-weight: var(--fw-semibold); font-size: var(--text-sm); }
   .pk-pk-sub { font-size: var(--text-2xs); color: var(--text-faint); font-family: var(--font-mono); }

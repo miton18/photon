@@ -6,6 +6,7 @@
     title,
     sub = '',
     icon = 'settings',
+    wide = false,
     onClose,
     children,
     footer,
@@ -13,6 +14,7 @@
     title: string;
     sub?: string;
     icon?: string;
+    wide?: boolean;
     onClose: () => void;
     children: Snippet;
     footer?: Snippet;
@@ -38,7 +40,7 @@
   onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}
   onkeydown={(e) => { if (e.key === 'Escape') onClose(); }}
 >
-  <div class="pk-modal" role="dialog" aria-modal="true" aria-label={title}>
+  <div class={['pk-modal', { 'is-wide': wide }]} role="dialog" aria-modal="true" aria-label={title}>
     <div class="pk-modal-head">
       <Icon name={icon} size={18} />
       <div>

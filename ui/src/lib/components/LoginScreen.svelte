@@ -39,9 +39,6 @@
   let error = $state('');
   let show = $state(false);
   let remember = $state(true);
-  let dark = $state(
-    typeof document !== 'undefined' && document.documentElement.classList.contains('dark'),
-  );
 
   const MOSAIC: { seed: number; span?: boolean }[] = [
     { seed: 417, span: true },
@@ -85,10 +82,6 @@
     } finally {
       busy = false;
     }
-  }
-
-  function toggleTheme() {
-    dark = document.documentElement.classList.toggle('dark');
   }
 
   function forgot() {
@@ -137,7 +130,7 @@
     <div class="pk-auth-wash"></div>
     <div class="pk-auth-show-top">
       <div class="pk-auth-show-brand">
-        <span class="m"><Logo size={32} color="#fff" /></span>
+        <span class="m"><Logo size={32} /></span>
         <span class="wm">Photon</span>
       </div>
     </div>
@@ -160,9 +153,6 @@
     <div class="pk-auth-form-top">
       <div class="pk-brand-logo"><Logo size={28} /></div>
       <span class="wm">Photon</span>
-      <button type="button" class="pk-btn pk-btn-ghost" title="Toggle theme" onclick={toggleTheme}>
-        <Icon name={dark ? 'sun' : 'moon'} size={16} />
-      </button>
     </div>
     <form class="pk-auth-body" onsubmit={submit}>
       <div class="pk-auth-head">
@@ -280,14 +270,14 @@
   .pk-auth-mosaic img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .pk-auth-mosaic .span2 { grid-row: span 2; }
   .pk-auth-wash { position: absolute; inset: 0; background:
-    linear-gradient(180deg, color-mix(in srgb, var(--bg-base) 30%, transparent) 0%, color-mix(in srgb, var(--bg-base) 8%, transparent) 38%, color-mix(in srgb, var(--bg-base) 88%, transparent) 100%),
+    linear-gradient(180deg, color-mix(in srgb, #070910 30%, transparent) 0%, color-mix(in srgb, #070910 8%, transparent) 38%, color-mix(in srgb, #070910 88%, transparent) 100%),
     radial-gradient(120% 80% at 12% 100%, color-mix(in srgb, var(--accent) 42%, transparent) 0%, transparent 62%); }
   .pk-auth-show-top, .pk-auth-show-btm { position: relative; z-index: 1; }
   .pk-auth-show-brand { display: flex; align-items: center; gap: 10px; }
   .pk-auth-show-brand .m { width: 34px; height: 34px; border-radius: var(--radius-md); background: var(--accent); color: var(--accent-fg); display: grid; place-items: center; box-shadow: var(--shadow-md); }
   .pk-auth-show-brand .wm { font-family: var(--font-display); font-weight: var(--fw-bold); font-size: var(--text-xl); letter-spacing: var(--ls-tight); color: #fff; text-shadow: 0 1px 12px rgba(0,0,0,.4); }
   .pk-auth-tag { font-family: var(--font-display); font-weight: var(--fw-bold); font-size: clamp(26px, 3vw, 38px); line-height: 1.08; letter-spacing: var(--ls-tight); color: #fff; max-width: 13ch; text-shadow: 0 2px 24px rgba(0,0,0,.5); }
-  .pk-auth-tag b { color: var(--accent-200, #c7c5ff); }
+  .pk-auth-tag b { color: color-mix(in srgb, var(--accent) 45%, #fff); }
   .pk-auth-sub { margin-top: 14px; font-size: var(--text-sm); line-height: var(--lh-normal); color: rgba(255,255,255,.82); max-width: 40ch; text-shadow: 0 1px 10px rgba(0,0,0,.5); }
   .pk-auth-trust { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
   .pk-auth-trust span { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); font-weight: var(--fw-medium); color: #fff; padding: 5px 11px; border-radius: var(--radius-pill); background: rgba(255,255,255,.13); border: 1px solid rgba(255,255,255,.18); backdrop-filter: blur(8px); }
@@ -296,7 +286,6 @@
   .pk-auth-form { display: flex; flex-direction: column; padding: 30px 40px; min-width: 0; }
   .pk-auth-form-top { display: flex; align-items: center; gap: 10px; }
   .pk-auth-form-top .wm { font-family: var(--font-display); font-weight: var(--fw-bold); font-size: var(--text-lg); letter-spacing: var(--ls-tight); }
-  .pk-auth-form-top .pk-btn { margin-left: auto; }
   .pk-auth-body { flex: 1; display: flex; flex-direction: column; justify-content: center; max-width: 380px; width: 100%; margin: 0 auto; }
   .pk-auth-head h1 { font-family: var(--font-display); font-size: var(--text-2xl); font-weight: var(--fw-bold); letter-spacing: var(--ls-tight); margin: 0 0 6px; }
   .pk-auth-head p { font-size: var(--text-sm); color: var(--text-muted); margin: 0 0 24px; line-height: var(--lh-normal); }

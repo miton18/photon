@@ -101,7 +101,7 @@
 </Modal>
 
 <style>
-  .pk-vault-center { display: grid; place-items: center; padding: 32px; color: var(--accent); }
+  .pk-vault-center { display: grid; place-items: center; padding: 32px; color: var(--accent-text); }
   .pk-vault-lead { font-size: var(--text-sm); color: var(--text-muted); margin: 0 0 14px; line-height: var(--lh-snug); }
   .pk-vault-locked { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 8px 0; }
   .pk-vault-badge { width: 64px; height: 64px; border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent-text); display: grid; place-items: center; margin-bottom: 14px; }

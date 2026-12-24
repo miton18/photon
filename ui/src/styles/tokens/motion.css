@@ -26,3 +26,6 @@
     --dur-slower: 0ms;  /* @kind other */
   }
 }
+
+/* Cross-fade between two themes (see src/lib/theme.svelte.ts) */
+::view-transition-group(root), ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 200ms; }

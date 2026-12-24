@@ -7,7 +7,7 @@
   // runs server-side in the background, so there is nothing further to poll.
   const STAGES = [{ label: 'Uploading', icon: 'upload-cloud' }];
   const STATUS: Record<UpStatus, { color: string; icon: string | null }> = {
-    active: { color: 'var(--accent)', icon: null },
+    active: { color: 'var(--accent-text)', icon: null },
     ok: { color: 'var(--success)', icon: 'circle-check' },
     duplicate: { color: 'var(--warning)', icon: 'copy' },
     rejected: { color: 'var(--danger)', icon: 'circle-x' },
