@@ -25,6 +25,7 @@ use crate::models::{
     TimelinePrefs, User, Vault,
 };
 use crate::state::EDITED_EXT;
+use crate::theme::ThemeChoice;
 
 /// Absolute session lifetime: a bearer token stops authenticating this long after
 /// it was minted (30 days), bounding the damage of a leaked token.
@@ -601,6 +602,40 @@ impl Persistence {
             .bind(token)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    // ---- Theme (one per account, the most recent choice wins) ----
+
+    pub async fn get_theme(&self, user_id: &str) -> Result<ThemeChoice, sqlx::Error> {
+        let row = sqlx::query("SELECT theme, chosen_at FROM user_themes WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map_or_else(ThemeChoice::default, |r| ThemeChoice {
+            theme: r.get("theme"),
+            chosen_at: r.get("chosen_at"),
+        }))
+    }
+
+    /// Record a choice, unless one at least as recent is already stored. Decided in
+    /// a single statement, so two devices syncing at once cannot undo each other.
+    pub async fn put_theme(
+        &self,
+        user_id: &str,
+        theme: &str,
+        chosen_at: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO user_themes (user_id, theme, chosen_at) VALUES ($1,$2,$3) \
+             ON CONFLICT (user_id) DO UPDATE SET theme = $2, chosen_at = $3 \
+             WHERE user_themes.chosen_at < $3",
+        )
+        .bind(user_id)
+        .bind(theme)
+        .bind(chosen_at)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

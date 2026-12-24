@@ -6222,6 +6222,71 @@ mod tests {
         album.0.id
     }
 
+    // ---- Theme: one per account, the most recent choice wins ----
+
+    async fn choose_theme(st: &Shared, user: &str, theme: &str, chosen_at: i64) -> crate::theme::ThemeChoice {
+        crate::theme::put_theme(
+            State(st.clone()),
+            Extension(crate::auth::AuthUser(user.to_string())),
+            Json(crate::theme::ChooseTheme { theme: theme.to_string(), chosen_at }),
+        )
+        .await
+        .expect("theme accepted")
+        .0
+    }
+
+    async fn theme_of(st: &Shared, user: &str) -> crate::theme::ThemeChoice {
+        crate::theme::get_theme(State(st.clone()), Extension(crate::auth::AuthUser(user.to_string())))
+            .await
+            .unwrap()
+            .0
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn latest_theme_choice_wins_whatever_the_arrival_order(pool: PgPool) {
+        let st = shared(pool).await;
+        assert_eq!(theme_of(&st, "usr_alice").await, crate::theme::ThemeChoice::default());
+
+        let web = choose_theme(&st, "usr_alice", "sepia", 2_000).await;
+        assert_eq!((web.theme.as_deref(), web.chosen_at), (Some("sepia"), Some(2_000)));
+        // The phone chose earlier, offline, and syncs later: the web keeps its theme.
+        assert_eq!(choose_theme(&st, "usr_alice", "cyanotype", 1_000).await, web);
+        // Same instant: the stored one stays, so every device ends up with it.
+        assert_eq!(choose_theme(&st, "usr_alice", "cyanotype", 2_000).await, web);
+
+        choose_theme(&st, "usr_alice", "chambre-noire", 3_000).await;
+        assert_eq!(theme_of(&st, "usr_alice").await.theme.as_deref(), Some("chambre-noire"));
+        assert_eq!(theme_of(&st, "usr_bob").await.theme, None, "a theme belongs to one account");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn theme_from_a_fast_clock_does_not_block_later_choices(pool: PgPool) {
+        let st = shared(pool).await;
+        let before = crate::state::now_millis();
+        let kept = choose_theme(&st, "usr_alice", "sepia", before + 86_400_000).await;
+        let at = kept.chosen_at.unwrap();
+        assert!((before..=crate::state::now_millis()).contains(&at));
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        assert_eq!(choose_theme(&st, "usr_alice", "riso-rose", at + 1).await.theme.as_deref(), Some("riso-rose"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn malformed_theme_is_refused_and_a_deleted_account_leaves_none(pool: PgPool) {
+        let st = shared(pool.clone()).await;
+        let refused = crate::theme::put_theme(
+            State(st.clone()),
+            Extension(crate::auth::AuthUser("usr_bob".to_string())),
+            Json(crate::theme::ChooseTheme { theme: "<b>".to_string(), chosen_at: 1 }),
+        )
+        .await;
+        assert_eq!(refused.err(), Some(StatusCode::BAD_REQUEST));
+
+        choose_theme(&st, "usr_bob", "sepia", 1).await;
+        delete_user(State(st.clone()), Path("usr_bob".to_string())).await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM user_themes").fetch_one(&pool).await.unwrap();
+        assert_eq!(left, 0);
+    }
+
     // ---- Cast sessions: the temporary links a TV opens without an account ----
 
     async fn cast(

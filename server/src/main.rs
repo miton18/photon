@@ -15,6 +15,7 @@ mod oidc;
 mod plugins;
 mod state;
 mod storage;
+mod theme;
 mod transcode;
 mod webauthn;
 
@@ -602,6 +603,8 @@ async fn main() {
         )
         // current session's user (reads its own bearer token)
         .route("/api/me", get(handlers::me))
+        // theme of the signed-in account, synced between its devices
+        .route("/api/me/theme", get(theme::get_theme).put(theme::put_theme))
         // Enforce authentication + coarse authorization on every route above.
         .route_layer(axum::middleware::from_fn_with_state(
             shared.clone(),

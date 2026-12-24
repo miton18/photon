@@ -37,6 +37,11 @@ pub fn now_rfc3339() -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
 }
 
+/// Current time in Unix milliseconds.
+pub fn now_millis() -> i64 {
+    (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
 /// RFC3339 UTC timestamp `secs` seconds in the past — a cutoff for reaping
 /// short-lived rows (e.g. transient WebAuthn / OIDC ceremony state).
 pub fn rfc3339_secs_ago(secs: i64) -> String {
