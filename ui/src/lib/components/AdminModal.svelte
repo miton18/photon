@@ -239,7 +239,7 @@
   .pk-field-inline { height: var(--control-h); padding: 0 10px; background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-md); color: var(--text); font: inherit; font-size: var(--text-sm); outline: none; }
   .pk-field-inline:focus { border-color: var(--accent-soft-bd); }
   .pk-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
-  .pk-admin-center { display: grid; place-items: center; padding: 28px; color: var(--accent); }
+  .pk-admin-center { display: grid; place-items: center; padding: 28px; color: var(--accent-text); }
   .pk-admin-note { display: flex; align-items: center; gap: 6px; font-size: var(--text-2xs); color: var(--text-faint); margin: 8px 0 4px; }
   .pk-stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
   .pk-stat { padding: 12px; border-radius: var(--radius-md); background: var(--bg-subtle); border: 1px solid var(--border-faint); }

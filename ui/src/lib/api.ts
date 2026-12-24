@@ -24,6 +24,13 @@ export interface User {
   quota_mb?: number | null;
 }
 
+/** Both fields are null until the account has chosen a theme. */
+export interface ThemeChoice {
+  theme: string | null;
+  /** When it was chosen, on the device (Unix milliseconds). */
+  chosen_at: number | null;
+}
+
 export type ShareRole = 'viewer' | 'contributor';
 
 export interface ShareTarget {
@@ -442,6 +449,11 @@ export const api = {
   },
 
   me: () => j<User>('/api/me'),
+  // Theme of the signed-in account. PUT answers with the choice that stands: the
+  // most recent one, which may come from another device.
+  theme: () => j<ThemeChoice>('/api/me/theme'),
+  putTheme: (theme: string, chosen_at: number) =>
+    j<ThemeChoice>('/api/me/theme', { method: 'PUT', body: JSON.stringify({ theme, chosen_at }) }),
   // Whether OIDC web login is configured on this instance (drives the
   // "Continue with OpenID" button). Always resolves; defaults to false on error.
   oidcAvailable: async (): Promise<boolean> => {

@@ -850,7 +850,7 @@
   /* ---- nav ---- */
   .pna-nav { background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 16px 12px 14px; }
   .pna-brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 20px; }
-  .pna-brand-mark { width: 30px; height: 30px; border-radius: var(--radius-md); background: var(--accent); color: #fff; display: grid; place-items: center; }
+  .pna-brand-mark { width: 30px; height: 30px; border-radius: var(--radius-md); background: var(--accent); color: var(--accent-fg); display: grid; place-items: center; }
   .pna-brand-txt { display: flex; flex-direction: column; line-height: 1.1; }
   .pna-brand-wm { font-family: var(--font-display); font-weight: var(--fw-bold); font-size: var(--text-base); letter-spacing: var(--ls-tight); }
   .pna-brand-sub { font-size: 10px; font-weight: var(--fw-semibold); letter-spacing: var(--ls-caps); text-transform: uppercase; color: var(--accent-text); }
@@ -859,7 +859,7 @@
   .pna-navitem :global(.pk-ic) { color: var(--text-faint); }
   .pna-navitem:hover { background: var(--surface-hover); color: var(--text); }
   .pna-navitem.is-active { background: var(--accent-soft); color: var(--accent-text); }
-  .pna-navitem.is-active :global(.pk-ic) { color: var(--accent); }
+  .pna-navitem.is-active :global(.pk-ic) { color: var(--accent-text); }
   .pna-back { margin-top: auto; display: flex; align-items: center; gap: 9px; padding: 10px; border-radius: var(--radius-md); color: var(--text-muted); font-weight: var(--fw-medium); text-decoration: none; border: 1px solid var(--border); }
   .pna-back:hover { background: var(--surface-hover); color: var(--text); }
 
@@ -880,10 +880,10 @@
   .pna-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); padding: 18px 20px; }
   .pna-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
   .pna-card-head h3 { display: flex; align-items: center; gap: 8px; font-size: var(--text-md); font-weight: var(--fw-semibold); margin: 0; letter-spacing: var(--ls-tight); }
-  .pna-card-head h3 :global(.pk-ic) { color: var(--accent); }
+  .pna-card-head h3 :global(.pk-ic) { color: var(--accent-text); }
   .pna-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
   .pna-link { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; font-size: var(--text-xs); font-weight: var(--fw-medium); color: var(--accent-text); }
-  .pna-link:hover { color: var(--accent); }
+  .pna-link:hover { color: var(--accent-text); }
   .pna-chip-ok { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-2xs); font-weight: var(--fw-semibold); color: var(--success); background: var(--success-soft); padding: 3px 8px; border-radius: var(--radius-pill); }
 
   /* bars */
@@ -892,12 +892,12 @@
 
   /* buttons */
   .pna-btn { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px; border-radius: var(--radius-md); font-size: var(--text-sm); font-weight: var(--fw-medium); transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
-  .pna-btn-primary { background: var(--accent); color: #fff; }
+  .pna-btn-primary { background: var(--accent); color: var(--accent-fg); }
   .pna-btn-primary:hover { background: var(--accent-hover); }
   .pna-btn-outline { border: 1px solid var(--border); color: var(--text); background: var(--surface); }
   .pna-btn-outline:hover { background: var(--surface-hover); }
   .pna-btn-danger { background: var(--danger-soft); color: var(--danger); }
-  .pna-btn-danger:hover { background: var(--danger); color: #fff; }
+  .pna-btn-danger:hover { background: var(--danger); color: var(--bg-base); }
   .pna-icon-btn { width: 32px; height: 32px; display: inline-grid; place-items: center; border-radius: var(--radius-md); color: var(--text-muted); }
   .pna-icon-btn:hover { background: var(--surface-hover); color: var(--text); }
   .pna-icon-btn.lg { width: 36px; height: 36px; }
@@ -1017,13 +1017,13 @@
   .pna-input-suffix { display: inline-flex; align-items: center; gap: 7px; }
   .pna-input-suffix span { font-size: var(--text-xs); color: var(--text-muted); }
   .pna-note { display: flex; align-items: center; gap: 9px; margin-top: 12px; padding: 11px 13px; border-radius: var(--radius-md); background: var(--bg-subtle); border: 1px solid var(--border-faint); font-size: var(--text-xs); color: var(--text-muted); }
-  .pna-note :global(.pk-ic) { color: var(--accent); flex: none; }
+  .pna-note :global(.pk-ic) { color: var(--accent-text); flex: none; }
 
   /* toggle */
   .pna-toggle { width: 40px; height: 23px; border-radius: var(--radius-pill); background: var(--surface-active); position: relative; transition: background var(--dur-base) var(--ease-out); flex: none; }
   .pna-toggle.is-on { background: var(--accent); }
   .pna-toggle-knob { position: absolute; top: 3px; left: 3px; width: 17px; height: 17px; border-radius: 50%; background: #fff; box-shadow: var(--shadow-sm); transition: transform var(--dur-base) var(--ease-out); }
-  .pna-toggle.is-on .pna-toggle-knob { transform: translateX(17px); }
+  .pna-toggle.is-on .pna-toggle-knob { transform: translateX(17px); background: var(--accent-fg); }
 
   /* maintenance */
   .pna-maint { display: flex; flex-direction: column; }
@@ -1040,7 +1040,7 @@
   .pna-altr:not(.pna-th):hover { background: var(--surface-hover); }
   .pna-altr .num { text-align: right; }
   .pna-al-name { display: flex; align-items: center; gap: 9px; min-width: 0; }
-  .pna-al-name :global(.pk-ic) { color: var(--accent); flex: none; }
+  .pna-al-name :global(.pk-ic) { color: var(--accent-text); flex: none; }
   .pna-al-name b { font-weight: var(--fw-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pna-al-owner { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--text-xs); color: var(--text-muted); }
   .pna-al-owner img { width: 22px; height: 22px; border-radius: var(--radius-pill); object-fit: cover; flex: none; }

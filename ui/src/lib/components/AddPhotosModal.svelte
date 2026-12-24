@@ -78,6 +78,6 @@
   .pk-addp-tile img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform var(--dur-fast) var(--ease-out); }
   .pk-addp-tile.is-sel { outline: 2.5px solid var(--accent); outline-offset: -2px; }
   .pk-addp-tile.is-sel img { transform: scale(0.9); }
-  .pk-addp-check { position: absolute; top: 5px; right: 5px; width: 19px; height: 19px; border-radius: var(--radius-pill); background: var(--accent); color: #fff; display: grid; place-items: center; }
+  .pk-addp-check { position: absolute; top: 5px; right: 5px; width: 19px; height: 19px; border-radius: var(--radius-pill); background: var(--accent); color: var(--accent-fg); display: grid; place-items: center; }
   .pk-addp-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 40px; color: var(--text-faint); }
 </style>

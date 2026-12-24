@@ -7,7 +7,7 @@
     success: { icon: 'circle-check', color: 'var(--success)' },
     error: { icon: 'circle-alert', color: 'var(--danger)' },
     info: { icon: 'info', color: 'var(--info)' },
-    loading: { icon: 'loader-circle', color: 'var(--accent)' },
+    loading: { icon: 'loader-circle', color: 'var(--accent-text)' },
   };
 </script>
 

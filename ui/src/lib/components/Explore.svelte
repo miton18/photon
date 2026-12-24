@@ -449,14 +449,13 @@
 .pk-x-top .pk-x-addwrap { margin-left: auto; }
 .pk-x-chips { display: flex; flex-wrap: wrap; gap: 7px; padding: 4px 24px 12px; flex: none; }
 .pk-x-chip { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 6px 0 11px; border-radius: var(--radius-pill); font-size: var(--text-xs); font-weight: var(--fw-medium); color: var(--accent-text); background: var(--accent-soft); border: 1px solid var(--accent-soft-bd); }
-.pk-x-chip button { width: 18px; height: 18px; display: grid; place-items: center; border: 0; background: rgba(0,0,0,.08); color: inherit; border-radius: 50%; cursor: pointer; }
-:global(.dark) .pk-x-chip button { background: rgba(255,255,255,.12); }
+.pk-x-chip button { width: 18px; height: 18px; display: grid; place-items: center; border: 0; background: light-dark(rgba(0,0,0,.08), rgba(255,255,255,.12)); color: inherit; border-radius: 50%; cursor: pointer; }
 .pk-x-chip button:hover { background: var(--accent); color: var(--accent-fg); }
 .pk-x-scroll { flex: 1; overflow-y: auto; padding: 4px 24px 32px; }
 
 .pk-x-sec { margin-bottom: 26px; }
 .pk-x-head { display: flex; align-items: center; gap: 9px; margin-bottom: 13px; }
-.pk-x-head :global(.pk-ic) { color: var(--accent); }
+.pk-x-head :global(.pk-ic) { color: var(--accent-text); }
 .pk-x-head h3 { font-size: var(--text-base); font-weight: var(--fw-semibold); letter-spacing: var(--ls-tight); margin: 0; }
 .pk-x-hint { font-size: var(--text-xs); color: var(--text-faint); }
 

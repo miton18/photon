@@ -20,6 +20,7 @@
   import PlacesMap from './lib/components/PlacesMap.svelte';
   import Explore from './lib/components/Explore.svelte';
   import LoginScreen from './lib/components/LoginScreen.svelte';
+  import ThemeModal from './lib/components/ThemeModal.svelte';
   import PasskeyModal from './lib/components/PasskeyModal.svelte';
   import PeopleStudio from './lib/components/PeopleStudio.svelte';
   import PeopleBrowse from './lib/components/PeopleBrowse.svelte';
@@ -28,12 +29,12 @@
   import { api, API, type Album, type Group, type Person, type TimelinePrefs, type User } from './lib/api';
   import { getToken, setToken, authedUrl } from './lib/session';
   import { displayThumb, type Section, type UIPhoto } from './lib/media';
+  import { followTheme, unfollowTheme } from './lib/theme.svelte';
   import { toast } from './lib/toast.svelte';
   import { enqueue, configureUploads } from './lib/upload.svelte';
   import { autofocus } from './lib/actions';
 
   // ---- app state ----
-  let theme = $state<'dark' | 'light'>('dark');
   let nav = $state('Timeline');
 
   // URL hash <-> current view, so a refresh (F5) / bookmark restores the menu.
@@ -97,11 +98,6 @@
   let booting = $state(true);
 
   const me = $derived(users.find((u) => u.id === meId) ?? ({ id: meId, name: meId, email: '' } as User));
-
-  // ---- theme ----
-  $effect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-  });
 
   // ---- loading ----
   async function loadShared() {
@@ -261,6 +257,7 @@
     try {
       const u = await api.me();
       meId = u.id;
+      followTheme(u.id);
       authed = true;
       await reloadAll();
       // Restore the view from the URL hash (F5/bookmark), loading its data.
@@ -284,6 +281,7 @@
     // when the account is 2FA-enrolled — LoginScreen catches those to prompt.
     const r = await api.login(email, password, totp);
     meId = r.user.id;
+    followTheme(r.user.id);
     authed = true;
     loading = true;
     await reloadAll();
@@ -298,6 +296,7 @@
     const credential = await getPasskey(options);
     const r = await api.passkeyLoginFinish(handle, credential);
     meId = r.user.id;
+    followTheme(r.user.id);
     authed = true;
     loading = true;
     await reloadAll();
@@ -319,6 +318,7 @@
   async function doLogout() {
     await stopCast();
     await api.logout();
+    unfollowTheme();
     authed = false;
     nav = 'Timeline';
     lbPhotos = [];
@@ -651,7 +651,7 @@
   }
 
   // ---- modals ----
-  let modal = $state<'account' | 'sharing' | 'storage' | 'vault' | 'admin' | 'passkeys' | null>(null);
+  let modal = $state<'account' | 'sharing' | 'storage' | 'vault' | 'admin' | 'passkeys' | 'theme' | null>(null);
   function onNav(label: string) {
     if (label === 'Groups' || label === 'Shared') {
       modal = 'sharing';
@@ -730,11 +730,10 @@
   />
   <Sidebar
     active={nav}
-    {theme}
     user={me}
     {counts}
     {onNav}
-    onToggleTheme={() => (theme = theme === 'dark' ? 'light' : 'dark')}
+    onOpenTheme={() => (modal = 'theme')}
     onSwitchAccount={() => (modal = 'account')}
     onOpenSettings={() => (modal = 'storage')}
     onOpenAdmin={() => (modal = 'admin')}
@@ -949,7 +948,10 @@
   {/if}
 
   {#if modal === 'account'}
-    <AccountSwitcher {users} current={meId} onPick={(id) => (meId = id)} onLogout={doLogout} onClose={() => (modal = null)} />
+    <AccountSwitcher {users} current={meId} onPick={(id) => (meId = id)} onLogout={doLogout} onOpenTheme={() => (modal = 'theme')} onClose={() => (modal = null)} />
+  {/if}
+  {#if modal === 'theme'}
+    <ThemeModal photos={allPhotos} onClose={() => (modal = null)} />
   {/if}
   {#if modal === 'sharing'}
     <SharingModal {me} {users} {groups} {albums} {prefs} onClose={() => (modal = null)} onChanged={reloadAll} />
@@ -1021,7 +1023,7 @@
 {/if}
 
 <style>
-  .pk-boot { position: fixed; inset: 0; background: var(--bg, #0b0b0d); }
+  .pk-boot { position: fixed; inset: 0; background: var(--bg-base); }
   .pk-dropzone {
     position: fixed;
     inset: 0;
